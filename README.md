@@ -1,0 +1,53 @@
+# PolicyPilot
+
+Agentic RAG and knowledge-graph assistant that answers disputes and compliance questions for the
+fictional Harborline Bank with cited, date-aware answers. Learning project; not an authorized banking deployment.
+
+**Status:** Python project bootstrap only. Ingestion, question answering, change releases and
+evaluation are not implemented yet, so there is no ingest or ask command. Progress, decisions and
+open issues: [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md).
+Architecture: [`docs/policy-pilot-final.drawio.html`](docs/policy-pilot-final.drawio.html).
+
+## Prerequisites
+
+| Tool | Version | Notes |
+|:--|:--|:--|
+| Git | any recent | |
+| uv | ≥ 0.11.4 | Enforced by `required-version` in `pyproject.toml`; check with `uv --version` |
+| Python | 3.13.12 | Pinned in `.python-version`; uv selects it, or downloads it if missing |
+
+## Setup
+
+Commands are for PowerShell; they also work in Git Bash except where noted.
+
+```powershell
+git clone https://github.com/Manoj10041996/policypilot-project.git
+cd policypilot-project
+
+# Supplied data: read-only upstream reference clone, pinned and without line-ending conversion
+git clone -c core.autocrlf=false https://github.com/fnusatvik07/p1-policypilot.git p1-policypilot
+git -C p1-policypilot switch --detach 799585d
+
+# Create .venv and install the locked dependencies and the app package
+uv sync --locked
+
+# Local settings (never committed); fill in values only when a later phase needs them
+Copy-Item .env.example .env        # Git Bash: cp .env.example .env
+```
+
+`p1-policypilot/` and `.env` are ignored by Git. Never edit files inside `p1-policypilot/`.
+
+## Verify the installation
+
+```powershell
+uv lock --check
+uv run --locked python -c "import app; print(app.__version__)"
+uv run --locked pytest -v
+```
+
+Expected: the lock check passes, the import prints `0.1.0`, and all tests pass.
+
+## Project documents
+
+- `CLAUDE.md`: development rules for this repository
+- `p1-policypilot/PROBLEM_STATEMENT.md` and `p1-policypilot/docs/`: supplied brief, data guide, submission rules and live APIs

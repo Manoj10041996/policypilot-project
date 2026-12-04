@@ -97,6 +97,7 @@ frontend/                  # deferred; package.json, package-lock.json, Dockerfi
 ## 6. Development workflow
 
 - Inspect `git status --short`, relevant source, manifests and tests before editing. Preserve unrelated changes.
+- GitHub Flow: `main` stays releasable and in sync with `origin/main`. Start each task from an up-to-date, clean `main` on one short-lived branch (`feat/…`, `fix/…`, `chore/…`, `docs/…`); never commit directly to `main`. Use Conventional Commit messages. Push the branch and merge into `main` through a pull request (or a user-approved merge) only after local checks pass; delete merged branches. Commit, push and merge only with explicit user approval. Never push to the upstream reference repository.
 - For significant work, present acceptance criteria, plan and verification steps before implementation; obtain approval at major phase boundaries.
 - Sequence: foundation/CI and eval skeleton → parsing/catalog → storage compatibility → indexing/retrieval → tools → agent/answers → releases → full evaluation/API → frontend → submission.
 - Build and test vertical slices. Write deterministic boundary tests before critical business logic. Run focused evaluation as soon as a slice can answer questions.
@@ -134,10 +135,11 @@ frontend/                  # deferred; package.json, package-lock.json, Dockerfi
 
 ## 9. Bootstrap and command contracts
 
-**Starter state:** this repository has `CLAUDE.md`, `.gitignore`, the uv project (`pyproject.toml`, `uv.lock`, `.venv`) and `docs/`; supplied data and `scripts/real/` live only in `p1-policypilot/`. No application modules, tests, CLI scripts, Dockerfiles, CI or frontend exist yet. Do not run future commands as if they exist.
+**Starter state:** this repository has `CLAUDE.md`, `README.md`, `.gitignore`, `.env.example`, the uv project (`pyproject.toml`, `uv.lock`, `.python-version` = 3.13.12, `.venv`), the minimal `app` package (uv_build, root-level layout, editable install), pytest bootstrap tests in `tests/unit/` and `docs/`; supplied data and `scripts/real/` live only in `p1-policypilot/`. No application logic, CLI scripts, Ruff/mypy configuration, Dockerfiles, CI or frontend exist yet. Do not run future commands as if they exist.
 
 - First run `git status --short`, inspect files and check installed tools (`claude --version`, `uv --version`, `uv run python --version`, `docker compose version`).
-- Foundation: extend the existing uv project with a minimal package, pytest/Ruff/mypy configs, CI and `.env.example`. Use `uv add`/`uv sync` to update the lock, then `uv sync --locked` for reproducible installs. CI cannot see the ignored reference clone: fetch upstream at the pinned commit with `-c core.autocrlf=false` or keep data-dependent tests out of default CI.
+- uv must be ≥ 0.11.4 (`required-version` in `pyproject.toml`). On the development machine, Git Bash resolves an older uv 0.9.24 (`~\.local\bin\uv.exe`) before uv 0.11.4 (`…\Python311\Scripts\uv.exe`, first in PowerShell); verify the executable path and version before running uv, and never modify either installation or PATH without approval.
+- Foundation: extend the existing uv project with pytest/Ruff/mypy configs, CI and the `scripts.check` command (the package, pytest and `.env.example` already exist). Use `uv add`/`uv sync` to update the lock, then `uv sync --locked` for reproducible installs. CI cannot see the ignored reference clone: fetch upstream at the pinned commit with `-c core.autocrlf=false` or keep data-dependent tests out of default CI.
 - Add each command below in its implementation phase with CLI `--help` and smoke tests. These are implementation requirements, not executable commands in the starter repository.
 - Before use, check the corresponding module/config exists. If missing, implement/test it in scope or report the blocker; never retry a known missing command.
 - Document only working commands in README. Replace this bootstrap notice once all baseline commands work; keep verified commands synchronized with CI and implementation.

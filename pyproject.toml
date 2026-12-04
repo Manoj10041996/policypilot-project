@@ -1,5 +1,31 @@
 [project]
 name = "policypilot-project"
 version = "0.1.0"
+description = "PolicyPilot: cited, date-aware policy assistant for fictional Harborline Bank disputes teams"
 requires-python = ">=3.13"
 dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.4,<0.12"]
+build-backend = "uv_build"
+
+[tool.uv]
+required-version = ">=0.11.4"
+
+[tool.uv.build-backend]
+# Root-level app/ package (no src/ layout).
+module-name = "app"
+module-root = ""
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# importlib mode keeps the project root off sys.path, so `import app` must come from the installed package.
+addopts = ["--strict-markers", "--import-mode=importlib"]
+markers = [
+    "live: needs network access or paid external services; deselect with -m \"not live\"",
+]

@@ -1,6 +1,7 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-04 (Task 01 — repository preparation). Update this file at each phase boundary.
+Last verified: 2026-12-04 (Task 02 — Python project bootstrap, branch `feat/python-bootstrap`).
+Update this file at each phase boundary.
 
 ## 1. Scope
 
@@ -9,31 +10,35 @@ fictional Harborline Bank disputes team. Requirements come from the upstream bri
 (`p1-policypilot/PROBLEM_STATEMENT.md`, `p1-policypilot/docs/*.md`); working rules are in
 `CLAUDE.md`; the approved architecture is `docs/policy-pilot-final.drawio.html`.
 
-Task 01 established instructions, workspace layout, reference-data integrity and this status
-record only. **No application code exists yet.**
+Completed so far: repository preparation (Task 01) and the Python project bootstrap (Task 02).
+**No application logic exists yet**; the `app` package only exposes its version.
 
 ## 2. Workspace
 
 | Item | Value | How verified |
 |:--|:--|:--|
-| Implementation repository | `C:\policypilot-project`, branch `main`, no commits yet | `git status --short --branch` |
-| Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` (empty) | `git ls-remote origin`; `git push --dry-run` of a test ref succeeded, nothing sent |
+| Implementation repository | `C:\policypilot-project` | `git status --short --branch` |
+| `main` | `3a68133` (Task 01), pushed; equal to `origin/main` | `git rev-parse main`, `git ls-remote origin refs/heads/main` |
+| Working branch | `feat/python-bootstrap` (Task 02, not yet committed) | `git status --short --branch` |
+| Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` | Task 01 push succeeded |
 | Reference repository | `p1-policypilot/` — read-only, ignored by the implementation repo | `git check-ignore -v p1-policypilot` |
-| Reference remote | `origin` → `https://github.com/fnusatvik07/p1-policypilot.git` (upstream; never push) | `git -C p1-policypilot remote -v` |
-| Reference commit | `799585d2cd0dd240c52252346fb61a0a59f85c59` (= `origin/main`), working tree clean | `git -C p1-policypilot status --short --branch` |
-| Reference line endings | repository-local `core.autocrlf=false` (system config still `true`; global unset) | `git -C p1-policypilot config --local --get core.autocrlf` |
-| Architecture diagram | `docs/policy-pilot-final.drawio.html`, 77,992 bytes, SHA-256 `fba7feff1c38f278bafcc9425bbdc9355c4333d4de764cc8402823778edb8c4f` | `sha256sum`; unmodified since 2026-12-04 06:35 |
+| Reference remote | `origin` → `https://github.com/fnusatvik07/p1-policypilot.git` (upstream; never push) | `git ls-remote` shows `HEAD` = `799585d` |
+| Reference commit | `799585d2cd0dd240c52252346fb61a0a59f85c59`, working tree clean | `git -C p1-policypilot status --short --branch` |
+| Reference line endings | repository-local `core.autocrlf=false` (system config `true`; global unset) | `git -C p1-policypilot config --local --get core.autocrlf` |
+| Architecture diagram | `docs/policy-pilot-final.drawio.html`, 77,992 bytes, SHA-256 `fba7feff1c38f278bafcc9425bbdc9355c4333d4de764cc8402823778edb8c4f` | `sha256sum` |
 
 ### Installed tools
 
 | Tool | Version |
 |:--|:--|
 | Claude Code | 2.1.336 (requirement: ≥ 2.1.295) |
-| uv | 0.11.4 |
-| Python (`.venv`, uv-managed CPython) | 3.13.12 |
+| uv (used) | 0.11.4 — `C:\Users\yendl\AppData\Local\Programs\Python\Python311\Scripts\uv.exe` |
+| uv (conflicting, not used) | 0.9.24 — `C:\Users\yendl\.local\bin\uv.exe` (see section 7) |
+| Python (`.venv`, uv-managed CPython) | 3.13.12, pinned in `.python-version` |
+| pytest (dev group) | 9.2.0 |
 | Docker Compose | v5.4.0 |
 | Git | 2.53.0.windows.1 |
-| GitHub CLI (`gh`) | not installed (not required so far) |
+| GitHub CLI (`gh`) | not installed |
 
 ### Supplied reference material (`p1-policypilot/`)
 
@@ -50,84 +55,114 @@ record only. **No application code exists yet.**
 | `scripts/real/` | Public-data fetch scripts (rewrite data; do not run) |
 | `video/` | Walkthrough material |
 
-## 3. Completed work (Task 01)
+## 3. Completed work
+
+### Task 01 — Repository preparation (commit `3a68133`, pushed)
 
 1. Verified upstream documents, folders, architecture diagram, remotes, branch and working trees.
 2. Made `CLAUDE.md` standalone (no imports, no `.claude/` dependency) and aligned it with the
    actual workspace, reference-data paths, Python 3.13 and the line-ending rule.
-3. **Restored the reference checkout's original bytes** (details in section 5):
-   - 306 supplied text files had been checked out with CRLF line endings although upstream stores them
-     with LF, because the system Git config sets `core.autocrlf=true`.
-   - With the repository-local `core.autocrlf=false` set by the user, those files were rewritten from the
-     committed objects of `799585d` (`git checkout-index -f`) and the index metadata was rebuilt
-     (`git read-tree HEAD`, `git update-index --refresh`).
-   - No re-clone was needed, nothing was deleted, and global and system Git config were not changed.
-4. **Restored `p1-policypilot/.gitignore`** from `799585d` (user-approved). The manual copy had the same 13
-   rules as upstream; it differed only by CRLF line endings and a missing final newline.
-5. **Extended the root `.gitignore`** (existing rules kept) with `.env.*`, `*.env`, `!.env.example`,
-   `*.pyc` and `.cache/`.
-6. Recorded decisions, verification results and missing components here.
+3. Restored the reference checkout's original bytes. 306 supplied text files had been checked out with CRLF
+   line endings because the system Git config sets `core.autocrlf=true`. They were rewritten from commit
+   `799585d` under the repository-local `core.autocrlf=false` and the index was rebuilt. There was no re-clone
+   and no deletion.
+4. Restored `p1-policypilot/.gitignore` from `799585d` (user-approved).
+5. Extended the root `.gitignore` with `.env.*`, `*.env`, `!.env.example`, `*.pyc` and `.cache/`.
+
+### Task 02 — Python project bootstrap (branch `feat/python-bootstrap`)
+
+1. Reused the existing `.venv` (Python 3.13.12; `pyvenv.cfg` untouched). Before syncing it contained
+   no installed packages, so nothing was removed.
+2. Added `.python-version` (`3.13.12`) and pytest 9.2.0 as a dev-only dependency (`uv add --dev pytest`).
+3. Wrote the bootstrap tests first (`tests/unit/test_bootstrap.py`). Red run: 4 failed, 5 passed (`app` missing,
+   package metadata missing, isolated import failing, `.env.example` missing).
+4. Configured `uv_build` for the root-level `app/` package, `required-version = ">=0.11.4"` and pytest
+   (`testpaths`, `live` marker, `--strict-markers`, `--import-mode=importlib`). Updated `uv.lock` with uv;
+   the project is now installed in editable mode.
+5. Created `app/__init__.py` (version read from installed metadata), `.env.example` (empty credentials,
+   documented defaults, model IDs and cost budget unset) and `README.md` (uv setup).
+6. Added `build/`, `dist/` and `*.egg-info/` to `.gitignore`. Added GitHub Flow rules to `CLAUDE.md`.
 
 ## 4. Decisions
 
 | # | Decision | Reason |
 |:--|:--|:--|
 | D1 | `C:\policypilot-project` is the implementation repo; `p1-policypilot/` is a separate, ignored, read-only reference clone | User decision; keeps supplied data out of our history and unchanged |
-| D2 | Python 3.13 (3.13.12), keeping the user-created uv project and `.venv`; no `uv init`/re-creation | User decision; supersedes the original 3.12 rule |
+| D2 | Python 3.13.12 with the user-created uv project and `.venv`; no `uv init`/`uv venv`. The original Task 02 "Python 3.12" requirement is outdated | User decision (Tasks 01 and 02) |
 | D3 | `CLAUDE.md` is standalone: no imports, no `.claude/` dependency | Task 01 requirement |
-| D4 | `.claude/` settings, rules and hooks deferred; not created by Claude | User decision; phase gates in `CLAUDE.md` still require the rule files before ingestion, evaluation and frontend work |
-| D5 | Application code reads supplied data through a configurable reference root, not hard-coded paths | Reference clone lives outside the tracked tree |
-| D6 | Reference clone keeps repository-local `core.autocrlf=false`; corrected in place rather than re-cloned | Byte-exact source text is required for SHA-256 checks and verbatim quotes; in-place repair was sufficient and verifiable |
-| D7 | `.env.example` is trackable but not created yet | Created in the foundation task with placeholders only |
-| D8 | Stack and architecture unchanged from `CLAUDE.md` and the diagram | No change requested |
+| D4 | `.claude/` settings, rules and hooks deferred; not created by Claude | User decision |
+| D5 | Application code reads supplied data through a configurable reference root (`POLICYPILOT_REFERENCE_ROOT`) | Reference clone lives outside the tracked tree |
+| D6 | Reference clone keeps repository-local `core.autocrlf=false`; corrected in place rather than re-cloned | Byte-exact source text is required for SHA-256 checks and verbatim quotes |
+| D7 | uv 0.11.4 for all commands, enforced with `required-version = ">=0.11.4"`; neither uv installation nor PATH modified | User decision |
+| D8 | `uv_build` backend with `module-root = ""` (root-level `app/`, no `src/` layout); editable install | User decision; matches the `CLAUDE.md` layout |
+| D9 | Package version has one source: `pyproject.toml`, read at import time via `importlib.metadata` | Prevents version drift |
+| D10 | pytest `--import-mode=importlib`, no `__init__.py` in `tests/` | Keeps the project root off `sys.path`, so tests prove the installed package imports |
+| D11 | GitHub Flow: one short-lived branch per task from a clean, synced `main`; merge after checks with user approval | User decision |
+| D12 | Stack and architecture unchanged from `CLAUDE.md` and the diagram | No change requested |
 
 ## 5. Verification results
 
+### Task 01 (reference data)
+
 | Check | Before corrections | After corrections |
 |:--|:--|:--|
-| Tracked reference files whose on-disk bytes differ from commit `799585d` (628 tracked) | 307 (306 LF→CRLF, plus `.gitignore`) | **0** |
-| Index vs working-tree line-ending class mismatches (`git ls-files --eol`) | 307 `i/lf w/crlf` | **0** |
+| Tracked reference files whose on-disk bytes differ from `799585d` (628 tracked) | 307 | **0** |
 | `data/real/MANIFEST.json`, on-disk SHA-256 (218 files) | 54 ok, 164 mismatch | **218 ok, 0 mismatch** |
-| `MANIFEST.json` itself | unchanged | unchanged (blob `3b465d9`, same as HEAD) |
-| Release files, on-disk SHA-256 vs `events.jsonl` | 5/5 ok (binary `.docx`) | **5/5 ok**; 2 RETIRE/DELETE events carry no file |
-| `git -C p1-policypilot status --short` | ` M .gitignore` (index metadata also stale) | **clean**, `main...origin/main` |
-| Reference `HEAD` | `799585d` | `799585d` |
-| Root `.gitignore` | `.env.local`, `secrets.env`, `*.pyc`, `.cache/` not ignored | all ignored; `.env.example` trackable (17 ignore and 9 trackable sample paths checked with `git check-ignore -v --no-index`) |
-| Secret-pattern scan of the files proposed for the first commit | — | 0 matches |
+| Release files, on-disk SHA-256 vs `events.jsonl` | 5/5 ok | **5/5 ok** (2 RETIRE/DELETE events carry no file) |
+| `git -C p1-policypilot status --short` | ` M .gitignore` | **clean** |
 
-Remaining CRLF files are **original upstream content**, not checkout artefacts: 16 CSV files are
-stored with CRLF (`data/db/csv/*.csv`, `data/registry/dms_export.csv`, three `data/real/**/index.csv`
-or `versions_index.csv`, `data/real/calendar/us_federal_holidays.csv`) and
-`data/real/cfpb-enforcement/index.csv` is stored with mixed endings. Parsers must accept both.
+Remaining CRLF files in the reference clone are original upstream content: 16 CSV files are stored with
+CRLF and `data/real/cfpb-enforcement/index.csv` with mixed endings. Parsers must accept both.
+
+### Task 02 (bootstrap)
+
+| Check | Result |
+|:--|:--|
+| `uv --version` (path verified) | 0.11.4 |
+| `uv lock --check` | exit 0 |
+| `uv sync --locked` | exit 0; installed `policypilot-project==0.1.0` (editable); `.venv` reused |
+| `uv run --locked python -c "import app; print(app.__version__)"` | `0.1.0` |
+| Isolated import (`python -I` from a temporary directory) | `0.1.0`, resolved to `C:\policypilot-project\app\__init__.py`; current directory not on `sys.path` |
+| `uv run --locked pytest -v` | 9 passed (red run before implementation: 4 failed, 5 passed) |
+| Negative check: `.env.example` with a filled `OPENAI_API_KEY` | rejected by the placeholder test |
+| uv 0.9.24 against this project | refused: `Required uv version >=0.11.4 does not match the running version 0.9.24` |
 
 ## 6. Pending work
 
 | Item | When |
 |:--|:--|
-| First commit and push of the implementation repository | Awaiting user approval |
-| `.env.example` (placeholders only) | Foundation |
-| Line-ending policy for the implementation repo (`.gitattributes`); the system `core.autocrlf=true` currently normalises our text files to LF on commit | Foundation |
+| Commit, push and merge `feat/python-bootstrap` | Awaiting user approval |
+| Ruff, mypy, `scripts.check`, CI (`.github/workflows/`) | Next foundation task |
+| Line-ending policy for the implementation repo (`.gitattributes`). The system `core.autocrlf=true` currently stores our text files as LF | Foundation |
 | CI access to reference data: clone upstream at `799585d` with `-c core.autocrlf=false`, or keep data-dependent tests out of default CI | Foundation |
+| Pydantic Settings that load `.env` and validate the documented variables | Foundation/configuration |
 | `.claude/` settings, rules and hook | When supplied by the user |
 
 ## 7. Unresolved issues and risks
 
-1. Any future clone of upstream on a machine whose Git config converts line endings
-   will reproduce the CRLF problem unless it uses `-c core.autocrlf=false`. Ingestion should verify
-   on-disk hashes against `MANIFEST.json` (and release `sha256`) before indexing and fail if they differ.
-2. `p1-policypilot/.venv/` is an untracked, ignored environment that predates this task; it is unused and left untouched.
-3. `gh` is not installed; GitHub operations beyond `git` (PRs, Actions status) will need it or the web UI.
+1. **Two uv installations on PATH.** PowerShell resolves uv 0.11.4
+   (`…\Python311\Scripts\uv.exe`) first. Git Bash resolves uv 0.9.24 (`~\.local\bin\uv.exe`) first.
+   `required-version` makes the old one fail fast instead of silently rewriting the lock. The fix is the
+   user's choice (for example `uv self update` on the old copy, or removing it from PATH); nothing was changed.
+2. Any future clone of upstream on a machine whose Git converts line endings will reproduce the CRLF problem
+   unless it uses `-c core.autocrlf=false`. Ingestion should verify on-disk hashes against `MANIFEST.json`
+   (and release `sha256`) before indexing.
+3. The editable install places the project root on `sys.path` via a `.pth` file, so other top-level folders
+   (for example `tests`, `docs`) are importable as namespace packages inside `.venv`. This is harmless now;
+   revisit if name clashes appear.
+4. The README setup clone commands were not executed in this session (the existing clones were reused);
+   the URLs and the pinned commit were confirmed with `git ls-remote`.
+5. `p1-policypilot/.venv/` is an untracked, ignored environment that predates Task 01; it is unused.
+6. `gh` is not installed; pull requests need it or the GitHub web UI.
 
 ## 8. Missing implementation components
 
 | Component | Target | Phase |
 |:--|:--|:--|
-| Package skeleton and settings (incl. reference root) | `app/`, `app/core/` | Foundation |
-| Lint/type/test configuration, `live` marker | `pyproject.toml` | Foundation |
-| Local check command | `scripts/check.py` | Foundation |
-| Tests | `tests/unit`, `integration`, `regression`, `end_to_end` | Foundation onward |
+| Settings (Pydantic Settings, reference root, limits) | `app/core/` | Foundation |
+| Ruff/mypy configuration, local check command | `pyproject.toml`, `scripts/check.py` | Foundation |
+| Remaining test suites | `tests/integration`, `regression`, `end_to_end` | Foundation onward |
 | CI | `.github/workflows/` | Foundation |
-| Environment template | `.env.example` | Foundation |
 | Claude Code settings, rules, hook | `.claude/` | Deferred; user-supplied |
 | Evaluation skeleton | `app/evaluation/`, `scripts/run_evaluation.py` | Foundation |
 | Parsers and metadata catalog | `app/ingestion/`, `app/storage/` | Parsing/catalog |
@@ -139,6 +174,5 @@ or `versions_index.csv`, `data/real/calendar/us_federal_holidays.csv`) and
 | Change feed processor | `app/lifecycle/`, `scripts/apply_changes.py` | Releases |
 | API and ask CLI | `app/api/`, `app/main.py`, `scripts/ask.py` | Evaluation/API |
 | Docker | `Dockerfile`, `compose.yaml`, `.dockerignore` | Storage/API |
-| README with verified commands | `README.md` | When commands work |
 | Submission deliverables | `submission/` | Submission |
 | Frontend (optional) | `frontend/` | Deferred |

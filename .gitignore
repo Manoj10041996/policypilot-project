@@ -11,3 +11,6 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 artifacts/
+build/
+dist/
+*.egg-info/
