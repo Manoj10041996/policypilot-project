@@ -1,6 +1,6 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-04 (Task 05 — contracts and health endpoint, on branch `feat/app-contracts`, uncommitted; Windows 179 passed + 9 skipped, Linux container 188 passed; GitHub CI not yet run).
+Last verified: 2026-12-04 (Task 05 — contracts and health endpoint, completed and merged into `main`; Windows 179 passed + 9 documented skips; GitHub Actions 188 passed on `main`).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -18,8 +18,8 @@ Completed so far: repository preparation (Task 01) and the Python project bootst
 | Item | Value | How verified |
 |:--|:--|:--|
 | Implementation repository | `C:\policypilot-project` | `git status --short --branch` |
-| `main` | Task 04 merge `3fd91fb` plus this documentation commit; equal to `origin/main` after push | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
-| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` (Task 05), local, uncommitted | `git branch -vv`, `git ls-remote --heads origin` |
+| `main` | Task 05 merge `8bb94aa` plus this documentation commit; equal to `origin/main` after push | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
+| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31) | `git branch -vv`, `git ls-remote --heads origin` |
 | GitHub Actions | enabled; all actions allowed; default workflow token read-only | `gh api repos/…/actions/permissions`, `…/actions/permissions/workflow` |
 | Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` (public; owner has admin rights; `main` unprotected) | `gh repo view`, `gh api …/branches/main` |
 | Reference repository | `p1-policypilot/` — read-only, ignored by the implementation repo | `git check-ignore -v p1-policypilot` |
@@ -143,7 +143,12 @@ request. Local post-merge verification and the GitHub Actions run on `main` pass
 7. Reviewed concurrency against the official GitHub documentation and corrected it (D22, test-first). Ran
    actionlint through Docker: no findings.
 
-### Task 05 — Configuration, contracts and health endpoint (branch `feat/app-contracts`, uncommitted)
+### Task 05 — Configuration, contracts and health endpoint (completed; local `--no-ff` merge `8bb94aa`)
+
+Feature commit `35a8caf33f94a17e974749836d051d659a8bfca2` (`feat: add application contracts and health
+endpoint`) on `feat/app-contracts`, pushed and verified by GitHub Actions, then merged locally into `main`
+with `git merge --no-ff` as `8bb94aae4f98ac23f963228cfe1a609bc3a459e8` (parents `90c9b4c`, `35a8caf`). No
+pull request. Post-merge verification passed locally and on GitHub Actions (section 5).
 
 1. Verified dependency releases on PyPI (not yanked, Python 3.13 support) and added FastAPI,
    pydantic-settings and Uvicorn (runtime) and httpx2 (dev; see D26).
@@ -309,13 +314,22 @@ immediately (D13).
 Linux container: `ghcr.io/astral-sh/uv@sha256:5f31c076a66ff696a4336684e4d6c5dedaa27e533bd9888c040d5809a2aad8f9` (`0.11.4-python3.13-trixie`, uv 0.11.4, Python 3.13.12, git 2.47.3). Input was
 a tar of `git ls-files --cached --others --exclude-standard` (37 files) on stdin: no mounts, so no
 `.env`, `.venv`, reference data or credentials entered the container; it was removed afterwards.
+Re-run on the exact staged 37-file tree before the commit: 188 passed, all 4 checks PASS.
+
+### Task 05 remote CI and post-merge verification
+
+| Check | Result |
+|:--|:--|
+| GitHub Actions, feature branch | Run [47405587749](https://github.com/Manoj10041996/policypilot-project/actions/runs/47405587749) for `35a8caf` (push): **success**; job 17 s (run 21 s); `collected 188 items`, **188 passed, 0 skipped**, including all 9 API tests; format, lint, types, tests PASS; 0 annotations; cache miss (new `uv.lock`) |
+| Pre-merge | feature clean at `35a8caf` (equal to `origin/feat/app-contracts`); `main` equal to `origin/main` at `90c9b4c`; only the 24 expected files differ |
+| Post-merge local (`main` at `8bb94aa`, Windows) | `uv lock --check` exit 0; `uv sync --locked` exit 0 (editable package rebuilt, `.venv` not recreated); `scripts.check` exit 0, all 4 PASS; **179 passed, 9 skipped** (each with the D30 reason), 0 failed or errors; guard identical to the previous `main`; 37 tracked files `i/lf w/lf`; reference clean at `799585d`; diagram SHA unchanged; `.env` untouched |
+| GitHub Actions, `main` | Run [47406424509](https://github.com/Manoj10041996/policypilot-project/actions/runs/47406424509) for `8bb94aa` (push): **success**; job 23 s (run 28 s); **188 passed, 0 skipped**; all 4 checks PASS |
 
 ## 6. Pending work
 
 | Item | When |
 |:--|:--|
 | CI access to reference data: clone upstream at `799585d` with `-c core.autocrlf=false`, or keep data-dependent tests out of default CI | Foundation |
-| Commit and push `feat/app-contracts`; observe 188 passing tests on GitHub Actions; then merge | Awaiting user approval |
 | `.claude/` settings, rules and hook | When supplied by the user |
 
 ## 7. Unresolved issues and risks
@@ -344,7 +358,7 @@ a tar of `git ls-files --cached --others --exclude-standard` (37 files) on stdin
 10. actionlint runs only locally (Docker, pinned by digest); it is not part of CI or `scripts.check`.
 11. `astral-sh/setup-uv` v10.4.2 was released on 2026-12-03, one day before pinning. It is an official
     release built by the project's release bot, but it has had little public exposure.
-12. **Task 05 blocker:** on Windows, every asyncio event loop (including FastAPI's `TestClient`) calls
+12. **Windows testing limitation (Task 05):** on Windows, every asyncio event loop (including FastAPI's `TestClient`) calls
     `socket.socketpair()`, which Python implements on Windows with one loopback `connect` between two
     sockets it has just created. The offline guard blocks that `connect`, so the 9 API integration
     tests error at setup locally and `scripts.check` fails on Windows. On Linux (CI) `socketpair` is
@@ -353,6 +367,10 @@ a tar of `git ls-files --cached --others --exclude-standard` (37 files) on stdin
     local Windows checks do not exercise the API; Linux (Docker and CI) does.
 13. `httpx2` 2.18.0 was published on 2026-12-04, the day it was added.
 14. Uvicorn's own startup and shutdown lines are plain text; only application records are JSON.
+15. FastAPI 0.165 requires `opentelemetry-api` 1.46.0, which emits one `DeprecationWarning` per test run;
+    FastAPI telemetry is switched off (D28) and nothing is exported.
+16. The prediction serializer, evaluation schema and lifecycle/status models remain deferred until
+    `.claude/rules/evaluation.md` and `.claude/rules/ingestion.md` are supplied (D29).
 
 ## 8. Missing implementation components
 
