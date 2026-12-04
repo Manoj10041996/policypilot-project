@@ -1,6 +1,6 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-04 (Task 03 — offline quality checks, on branch `chore/quality-checks`, not yet committed).
+Last verified: 2026-12-04 (Task 03 — offline quality checks, completed and merged into `main`).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -18,8 +18,8 @@ Completed so far: repository preparation (Task 01) and the Python project bootst
 | Item | Value | How verified |
 |:--|:--|:--|
 | Implementation repository | `C:\policypilot-project` | `git status --short --branch` |
-| `main` | `30e5159` (Task 02 documentation commit); equal to `origin/main` | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
-| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` (Task 03), local only, uncommitted | `git branch -vv`, `git ls-remote --heads origin` |
+| `main` | Task 03 merge `42f6d35` plus this documentation commit; equal to `origin/main` after push | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
+| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only (not pushed) | `git branch -vv`, `git ls-remote --heads origin` |
 | Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` (public; owner has admin rights; `main` unprotected) | `gh repo view`, `gh api …/branches/main` |
 | Reference repository | `p1-policypilot/` — read-only, ignored by the implementation repo | `git check-ignore -v p1-policypilot` |
 | Reference remote | `origin` → `https://github.com/fnusatvik07/p1-policypilot.git` (upstream; never push) | `git ls-remote` shows `HEAD` = `799585d` |
@@ -96,7 +96,12 @@ Feature commit `4b6f12d` (`chore: bootstrap Python project with uv`) on `feat/py
 Recorded Task 02 completion and replaced GitHub Flow in `CLAUDE.md` with the simplified individual
 workflow (D11, D13), including the PowerShell Git pull guidance.
 
-### Task 03 — Offline quality checks (branch `chore/quality-checks`, pending commit and merge)
+### Task 03 — Offline quality checks (completed; local `--no-ff` merge `42f6d35`)
+
+Feature commit `f72442a43517709859e8ed718da0ced008612804` (`test: add offline quality checks`) on
+`chore/quality-checks`, merged locally into `main` with `git merge --no-ff` as
+`42f6d35865f960fd0c26efe7f12b5ab951050a25` (parents `30e5159`, `f72442a`). No pull request (simplified
+workflow, D11). Post-merge verification passed (section 5).
 
 1. Added `.gitattributes` (`* text=auto eol=lf`; diagram `-text`; binary formats). The system
    `core.autocrlf=true` had checked out 10 tracked text files with CRLF. They were rewritten from the
@@ -183,7 +188,7 @@ data was lost: local `main` stayed at `3a68133` meanwhile. `git fetch` followed 
 origin/main`, run with `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never` and a timeout, completed
 immediately (D13).
 
-### Task 03 (offline quality checks, on `chore/quality-checks`)
+### Task 03 (offline quality checks, on `chore/quality-checks` before commit)
 
 | Check | Result |
 |:--|:--|
@@ -194,11 +199,25 @@ immediately (D13).
 | mypy strict | `Success: no issues found in 3 source files` |
 | Line endings | all tracked text files `i/lf w/lf`; diagram `-text`, SHA-256 unchanged |
 
+### Task 03 pre-commit and post-merge verification
+
+| Check | Pre-commit (`chore/quality-checks`) | Post-merge (`main` at `42f6d35`) |
+|:--|:--|:--|
+| `uv lock --check` | exit 0 | exit 0 |
+| `uv sync --locked` | exit 0 (14 packages) | exit 0 (editable package rebuilt after checkout; `.venv` not recreated) |
+| `uv run --locked python -m scripts.check` | exit 0; format, lint, types, tests PASS | exit 0; format, lint, types, tests PASS |
+| Tests | 29 passed | 29 passed |
+| Staged content | exactly 13 files, all LF; `git diff --cached --check` clean; no secrets, reference data or generated artifacts | n/a |
+| Working tree / line endings | clean after commit | clean; 18 tracked files `i/lf w/lf` |
+| Temporary failure-demo file | removed (no file or cache left in `app/`) | absent |
+| Reference repository | clean at `799585d` | clean at `799585d` |
+| Architecture diagram SHA-256 | `fba7feff…8c4f` | `fba7feff…8c4f` |
+| `.env` / `.venv` | untouched (0 bytes) / `pyvenv.cfg` unchanged, Python 3.13.12 | unchanged |
+
 ## 6. Pending work
 
 | Item | When |
 |:--|:--|
-| Commit `chore/quality-checks`, merge into `main` with `--no-ff`, post-merge verification, push `main` | Awaiting user approval |
 | CI (`.github/workflows/`) running `uv run --locked python -m scripts.check` | Next foundation task |
 | CI access to reference data: clone upstream at `799585d` with `-c core.autocrlf=false`, or keep data-dependent tests out of default CI | Foundation |
 | Pydantic Settings that load `.env` and validate the documented variables | Foundation/configuration |
