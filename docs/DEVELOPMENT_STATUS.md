@@ -1,6 +1,6 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-04 (Task 04 — CI, completed and merged into `main`; GitHub Actions passing on `main`).
+Last verified: 2026-12-04 (Task 05 — contracts and health endpoint, on branch `feat/app-contracts`, uncommitted; Windows 179 passed + 9 skipped, Linux container 188 passed; GitHub CI not yet run).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -19,7 +19,7 @@ Completed so far: repository preparation (Task 01) and the Python project bootst
 |:--|:--|:--|
 | Implementation repository | `C:\policypilot-project` | `git status --short --branch` |
 | `main` | Task 04 merge `3fd91fb` plus this documentation commit; equal to `origin/main` after push | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
-| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23) | `git branch -vv`, `git ls-remote --heads origin` |
+| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` (Task 05), local, uncommitted | `git branch -vv`, `git ls-remote --heads origin` |
 | GitHub Actions | enabled; all actions allowed; default workflow token read-only | `gh api repos/…/actions/permissions`, `…/actions/permissions/workflow` |
 | Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` (public; owner has admin rights; `main` unprotected) | `gh repo view`, `gh api …/branches/main` |
 | Reference repository | `p1-policypilot/` — read-only, ignored by the implementation repo | `git check-ignore -v p1-policypilot` |
@@ -40,6 +40,10 @@ Completed so far: repository preparation (Task 01) and the Python project bootst
 | Ruff (dev group) | 0.17.6 |
 | mypy (dev group) | 2.4.1 |
 | PyYAML (dev group) | 6.0.4 |
+| FastAPI / Starlette | 0.165.1 / 1.10.0 (runtime; pulls `opentelemetry-api` 1.46.0, which FastAPI's telemetry uses; telemetry is switched off in `create_app`) |
+| Pydantic / pydantic-settings / python-dotenv | 2.14.4 / 2.16.4 / 1.2.4 (runtime) |
+| Uvicorn | 0.55.0 (runtime) |
+| httpx2 (dev group) | 2.18.0, required by Starlette 1.10's `TestClient` (plain `httpx` is a deprecated fallback) |
 | CI actions | `actions/checkout` v7.0.1 (`3d3c42e5…`), `astral-sh/setup-uv` v10.4.2 (`36300bab…`) |
 | actionlint (Docker, local review only) | `rhysd/actionlint:1.7.12`, image digest `sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667` (release commit `914e7df2…`) |
 | Docker Compose | v5.4.0 |
@@ -139,6 +143,28 @@ request. Local post-merge verification and the GitHub Actions run on `main` pass
 7. Reviewed concurrency against the official GitHub documentation and corrected it (D22, test-first). Ran
    actionlint through Docker: no findings.
 
+### Task 05 — Configuration, contracts and health endpoint (branch `feat/app-contracts`, uncommitted)
+
+1. Verified dependency releases on PyPI (not yanked, Python 3.13 support) and added FastAPI,
+   pydantic-settings and Uvicorn (runtime) and httpx2 (dev; see D26).
+2. Checked identifier shapes read-only against the supplied metadata: 336 registry document IDs and 6
+   release-event IDs, versions 1–4, and 8,182 case IDs (all `HL-YYYY-NNNNNN`). One registry ID mixes
+   case (`...-v4`), so `DocId` accepts letters of either case. No IDs are invented for blank registry rows.
+3. Tests first. Red run: 5 new test modules failed to import (`app.core`, `app.api` missing); the 38
+   existing tests still passed.
+4. Implemented settings (`app/core/config.py`), JSON logging (`app/core/structured_logging.py`), the
+   date contract (`app/core/dates.py`), schemas (`app/schemas/`), `GET /health` (`app/api/`) and the
+   ASGI entry point (`app/main.py`). Added `POLICYPILOT_LOG_LEVEL` to `.env.example`.
+5. Green: 179 unit tests pass. The 9 API integration tests cannot start on Windows under the offline
+   network guard (section 7, item 12), so they are skipped on Windows only (D30); they pass on Linux.
+   A manual loopback Uvicorn check passed.
+6. Evaluation integrity: while listing the question file's field names during Task 05 planning, one
+   reference answer was printed by mistake. It is not used anywhere in code, tests, fixtures, prompts
+   or rules; all test data is synthetic. Future inspections must print field names only.
+7. Declared `pydantic` and `python-dotenv` as direct runtime dependencies (the code imports them; both
+   were already installed transitively). The PyPI package named `dotenv` was not used: it is a
+   deprecated third-party package that only depends on `python-dotenv`.
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -166,6 +192,14 @@ request. Local post-merge verification and the GitHub Actions run on `main` pass
 | D21 | Actions pinned to verified full commit SHAs with version comments; uv pinned to 0.11.4 (enforced equal to `required-version`); cache keyed on `uv.lock` | Reproducibility and supply-chain safety |
 | D22 | Concurrency group `${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}` with `cancel-in-progress: true`: one group per branch or pull request, one group per commit on `main` | GitHub docs: a group holds one running and one pending run; `cancel-in-progress` cancels only the running one, and a newer run always replaces a pending one (default `queue: single`). A shared `main` group could therefore drop a pending `main` commit; a per-commit group guarantees each `main` commit a completed run. Scoping by workflow name never cancels other workflows. (`queue: max` cannot be combined with `cancel-in-progress: true`.) |
 | D23 | Feature branch `chore/ci-workflow` pushed to observe CI before merging (one-off exception to D11) | User decision; never merge an unverified workflow |
+| D24 | Settings use the exact `.env.example` names; precedence: init arguments > environment > `.env` > defaults; empty means unset; unknown `POLICYPILOT_*` names rejected (environment and dotenv); errors name variables, never values; credentials `SecretStr`; budget optional at startup but required by `require_run_budget()` | User decisions; fail fast on typos without leaking secrets |
+| D25 | Date contract: explicit `as_of` > case notice date (case questions) > supplied `today`; missing notice date gives `UnresolvedAsOf`, answered as a `missing_evidence` refusal with null `as_of`; strict `YYYY-MM-DD`; future dates allowed; business time zone deferred | CLAUDE.md section 5; never invent a date |
+| D26 | Test client dependency is `httpx2` 2.18.0 (dev only), not `httpx`: Starlette 1.10's `TestClient` imports `httpx2` first and treats `httpx` as deprecated (`StarletteDeprecationWarning`; its tested range is `httpx<0.29`) | User-approved; verified with the locked FastAPI 0.165.1 / Starlette 1.10.0 |
+| D27 | Built-in logging with a JSON formatter and an allowlist (`request_id`, `method`, `route`, `status_code`, `duration_ms`); exceptions by type only; one handler on the non-propagating `app` logger; server-generated request IDs; Uvicorn access log disabled in `app/main.py` (it prints raw query strings) | User decisions; no bodies, questions, query strings, headers, cookies or secrets in logs |
+| D28 | FastAPI telemetry off (`tracing`, `metrics`, `logs`, `operation_spans`, `auto_configure` all false) | No exporter is wanted yet; prevents environment-driven export of exception messages |
+| D29 | Prediction serializer, evaluation schema and lifecycle/status models deferred | `.claude/rules/evaluation.md` and `.claude/rules/ingestion.md` are missing |
+| D30 | API integration tests (`tests/integration/test_api_health.py`) are skipped on Windows only (`skipif(sys.platform == "win32")`, reason in the module); not `live`; the offline guard is unchanged | User decision (option B); they run on Linux locally (Docker) and in CI |
+| D31 | Task 05 feature branch pushed for CI verification before merging (task-specific exception to D11) | User decision; API tests must pass on Linux CI before merge |
 
 ## 5. Verification results
 
@@ -262,12 +296,26 @@ immediately (D13).
 | Post-merge local (`main` at `3fd91fb`) | `uv lock --check` exit 0; `uv sync --locked` exit 0 (editable package rebuilt, `.venv` not recreated); `scripts.check` exit 0, all 4 PASS, 38 passed; 20 tracked files `i/lf w/lf`; reference clean at `799585d`; diagram SHA unchanged; `.env` untouched; Python 3.13.12 |
 | GitHub Actions, `main` | Run [47397045581](https://github.com/Manoj10041996/policypilot-project/actions/runs/47397045581) for `3fd91fb` (push): **success**; job 16 s (run 20 s); all steps succeeded; 38 passed; 0 annotations; cache miss (expected: `main` cannot read caches created on other branches), cache saved for later runs |
 
+### Task 05 (local verification on `feat/app-contracts`)
+
+| Check | Windows (`.venv`, uv 0.11.4) | Linux container |
+|:--|:--|:--|
+| `uv lock --check` / `uv sync --locked` | exit 0 / exit 0 (34 packages; `.venv` not recreated) | exit 0 / exit 0 |
+| `pytest tests/unit tests/integration -m "not live" -v` | **179 passed, 9 skipped, 0 failed** (the 9 API tests, with reason) | **188 passed, 0 skipped, 0 failed** |
+| `scripts.check` | exit 0; format, lint, types, tests PASS | exit 0; format, lint, types, tests PASS |
+| Network-guard tests | 5 passed; `tests/conftest.py` guard code identical to `main` | passed |
+| Manual Uvicorn (loopback) | 200 / 404 / 405, request IDs, JSON records, no secret or query string in output, process stopped | not run |
+
+Linux container: `ghcr.io/astral-sh/uv@sha256:5f31c076a66ff696a4336684e4d6c5dedaa27e533bd9888c040d5809a2aad8f9` (`0.11.4-python3.13-trixie`, uv 0.11.4, Python 3.13.12, git 2.47.3). Input was
+a tar of `git ls-files --cached --others --exclude-standard` (37 files) on stdin: no mounts, so no
+`.env`, `.venv`, reference data or credentials entered the container; it was removed afterwards.
+
 ## 6. Pending work
 
 | Item | When |
 |:--|:--|
 | CI access to reference data: clone upstream at `799585d` with `-c core.autocrlf=false`, or keep data-dependent tests out of default CI | Foundation |
-| Pydantic Settings that load `.env` and validate the documented variables | Foundation/configuration |
+| Commit and push `feat/app-contracts`; observe 188 passing tests on GitHub Actions; then merge | Awaiting user approval |
 | `.claude/` settings, rules and hook | When supplied by the user |
 
 ## 7. Unresolved issues and risks
@@ -296,12 +344,20 @@ immediately (D13).
 10. actionlint runs only locally (Docker, pinned by digest); it is not part of CI or `scripts.check`.
 11. `astral-sh/setup-uv` v10.4.2 was released on 2026-12-03, one day before pinning. It is an official
     release built by the project's release bot, but it has had little public exposure.
+12. **Task 05 blocker:** on Windows, every asyncio event loop (including FastAPI's `TestClient`) calls
+    `socket.socketpair()`, which Python implements on Windows with one loopback `connect` between two
+    sockets it has just created. The offline guard blocks that `connect`, so the 9 API integration
+    tests error at setup locally and `scripts.check` fails on Windows. On Linux (CI) `socketpair` is
+    native. A narrow guard exception was proposed but not applied (blocked by the tool's safety
+    classifier; the user asked not to weaken the guard). Resolved by D30: skipped on Windows only, so
+    local Windows checks do not exercise the API; Linux (Docker and CI) does.
+13. `httpx2` 2.18.0 was published on 2026-12-04, the day it was added.
+14. Uvicorn's own startup and shutdown lines are plain text; only application records are JSON.
 
 ## 8. Missing implementation components
 
 | Component | Target | Phase |
 |:--|:--|:--|
-| Settings (Pydantic Settings, reference root, limits) | `app/core/` | Foundation |
 | Remaining test suites | `tests/integration`, `regression`, `end_to_end` | Foundation onward |
 | Claude Code settings, rules, hook | `.claude/` | Deferred; user-supplied |
 | Evaluation skeleton | `app/evaluation/`, `scripts/run_evaluation.py` | Foundation |
@@ -312,7 +368,7 @@ immediately (D13).
 | Deadline, SQL and regulation tools | `app/tools/` | Tools |
 | Agent, answer generation, citation validation | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
 | Change feed processor | `app/lifecycle/`, `scripts/apply_changes.py` | Releases |
-| API and ask CLI | `app/api/`, `app/main.py`, `scripts/ask.py` | Evaluation/API |
+| Ask endpoint and ask CLI (health endpoint exists) | `app/api/`, `scripts/ask.py` | Evaluation/API |
 | Docker | `Dockerfile`, `compose.yaml`, `.dockerignore` | Storage/API |
 | Submission deliverables | `submission/` | Submission |
 | Frontend (optional) | `frontend/` | Deferred |

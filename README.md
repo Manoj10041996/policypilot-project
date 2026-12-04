@@ -3,8 +3,9 @@
 Agentic RAG and knowledge-graph assistant that answers disputes and compliance questions for the
 fictional Harborline Bank with cited, date-aware answers. Learning project; not an authorized banking deployment.
 
-**Status:** Python project bootstrap and offline quality checks only. Ingestion, question answering,
-change releases and evaluation are not implemented yet, so there is no ingest or ask command. Progress, decisions and
+**Status:** foundation only: offline quality checks, CI, validated settings, request/answer
+contracts and a health endpoint. Ingestion, question answering, change releases and evaluation are
+not implemented yet, so there is no ingest or ask command. Progress, decisions and
 open issues: [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md).
 Architecture: [`docs/policy-pilot-final.drawio.html`](docs/policy-pilot-final.drawio.html).
 
@@ -56,8 +57,27 @@ uv run --locked python -m scripts.check
 Runs, in order and always all four: `ruff format --check .`, `ruff check .`, `mypy app scripts`
 (strict) and `pytest -m "not live"`. It prints a PASS/FAIL summary and exits 0 only if every check
 passes, otherwise 1. Everything runs offline: tests not marked `live` cannot open network
-connections (see `tests/conftest.py` for the guard and its limits). To fix formatting locally, run
+connections (see `tests/conftest.py` for the guard and its limits). The API integration tests are
+skipped on Windows (the guard blocks the loopback connection asyncio needs there) and run on Linux,
+including CI. To fix formatting locally, run
 `uv run --locked python -m ruff format .`.
+
+## Configuration
+
+Settings come from environment variables and an optional `.env` file in the current directory,
+using the names in `.env.example` (environment variables win over `.env`). Empty values count as
+unset, unknown `POLICYPILOT_*` names are rejected, and errors never print values. No credential or
+budget is needed to start the API; paid operations will require `POLICYPILOT_MAX_RUN_COST_USD`.
+
+## API (health check only)
+
+```powershell
+uv run --locked uvicorn app.main:app      # serves http://127.0.0.1:8000
+```
+
+`GET /health` returns `{"status":"ok","version":"0.1.0"}` with an `X-Request-ID` header. It is a
+liveness check only and contacts no external service. Application logs are JSON lines on stderr
+with allowlisted fields only. Stop the server with Ctrl+C.
 
 ## Continuous integration
 
