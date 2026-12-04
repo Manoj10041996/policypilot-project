@@ -1,0 +1,19 @@
+# Store and check out text files with LF on every platform, regardless of core.autocrlf.
+* text=auto eol=lf
+
+# Keep the approved architecture diagram byte for byte (no line-ending conversion).
+docs/*.drawio.html -text
+
+# Binary formats: never convert or diff as text.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.docx binary
+*.xlsx binary
+*.pptx binary
+*.sqlite binary
+*.parquet binary
+*.zip binary

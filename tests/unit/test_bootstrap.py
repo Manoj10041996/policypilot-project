@@ -17,7 +17,11 @@ DISTRIBUTION_NAME = "policypilot-project"
 # Keys whose values are credentials and must never carry a value in the example file.
 SECRET_KEY_SUFFIXES = ("_API_KEY", "_PASSWORD", "_SECRET", "_TOKEN")
 # Keys that must stay unset until explicitly configured (model choice, paid-run budget).
-MUST_BE_UNSET = ("POLICYPILOT_CHAT_MODEL", "POLICYPILOT_EMBEDDING_MODEL", "POLICYPILOT_MAX_RUN_COST_USD")
+MUST_BE_UNSET = (
+    "POLICYPILOT_CHAT_MODEL",
+    "POLICYPILOT_EMBEDDING_MODEL",
+    "POLICYPILOT_MAX_RUN_COST_USD",
+)
 # Shapes of real credentials from the providers this project uses.
 CREDENTIAL_PATTERNS = (
     re.compile(r"sk-[A-Za-z0-9_-]{20,}"),  # OpenAI
@@ -33,7 +37,9 @@ def project_version() -> str:
 
 def read_env_example() -> dict[str, str]:
     entries: dict[str, str] = {}
-    for line_number, raw in enumerate((REPO_ROOT / ".env.example").read_text(encoding="utf-8").splitlines(), 1):
+    for line_number, raw in enumerate(
+        (REPO_ROOT / ".env.example").read_text(encoding="utf-8").splitlines(), 1
+    ):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -85,7 +91,9 @@ def test_env_example_contains_only_placeholders() -> None:
             assert value == "", f"{key} must be empty in .env.example"
         for pattern in CREDENTIAL_PATTERNS:
             assert not pattern.search(value), f"{key} looks like a real credential"
-    assert any(key.endswith(SECRET_KEY_SUFFIXES) for key in entries), "expected credential placeholders"
+    assert any(key.endswith(SECRET_KEY_SUFFIXES) for key in entries), (
+        "expected credential placeholders"
+    )
     assert set(MUST_BE_UNSET) <= entries.keys()
 
 
