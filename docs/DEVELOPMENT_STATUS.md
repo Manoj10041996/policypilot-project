@@ -1,6 +1,6 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-04 (Task 03 — offline quality checks, completed and merged into `main`).
+Last verified: 2026-12-04 (Task 04 — CI, on branch `chore/ci-workflow`, not yet committed; remote CI not yet observed).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -18,8 +18,9 @@ Completed so far: repository preparation (Task 01) and the Python project bootst
 | Item | Value | How verified |
 |:--|:--|:--|
 | Implementation repository | `C:\policypilot-project` | `git status --short --branch` |
-| `main` | Task 03 merge `42f6d35` plus this documentation commit; equal to `origin/main` after push | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
-| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only (not pushed) | `git branch -vv`, `git ls-remote --heads origin` |
+| `main` | `4676450` (Task 03 documentation commit); equal to `origin/main` | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
+| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` (Task 04), uncommitted; to be pushed for CI verification (user-approved exception) | `git branch -vv`, `git ls-remote --heads origin` |
+| GitHub Actions | enabled; all actions allowed; default workflow token read-only | `gh api repos/…/actions/permissions`, `…/actions/permissions/workflow` |
 | Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` (public; owner has admin rights; `main` unprotected) | `gh repo view`, `gh api …/branches/main` |
 | Reference repository | `p1-policypilot/` — read-only, ignored by the implementation repo | `git check-ignore -v p1-policypilot` |
 | Reference remote | `origin` → `https://github.com/fnusatvik07/p1-policypilot.git` (upstream; never push) | `git ls-remote` shows `HEAD` = `799585d` |
@@ -38,6 +39,9 @@ Completed so far: repository preparation (Task 01) and the Python project bootst
 | pytest (dev group) | 9.2.0 |
 | Ruff (dev group) | 0.17.6 |
 | mypy (dev group) | 2.4.1 |
+| PyYAML (dev group) | 6.0.4 |
+| CI actions | `actions/checkout` v7.0.1 (`3d3c42e5…`), `astral-sh/setup-uv` v10.4.2 (`36300bab…`) |
+| actionlint (Docker, local review only) | `rhysd/actionlint:1.7.12`, image digest `sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667` (release commit `914e7df2…`) |
 | Docker Compose | v5.4.0 |
 | Git | 2.53.0.windows.1 |
 | GitHub CLI (`gh`) | 2.106.1, authenticated as `Manoj10041996` |
@@ -117,6 +121,19 @@ workflow, D11). Post-merge verification passed (section 5).
 5. Ruff reformatted `tests/unit/test_bootstrap.py` (layout only; all 9 bootstrap tests unchanged and passing).
 6. Updated `README.md` and `CLAUDE.md` (`scripts.check` contract, starter state).
 
+### Task 04 — Continuous integration (branch `chore/ci-workflow`, pending commit, push and remote CI run)
+
+1. Created `chore/ci-workflow` from verified `main` (`4676450`, equal to `origin/main`).
+2. Looked up and verified the latest releases with `gh api`: release tag → commit SHA, not a pre-release or
+   draft, and the required inputs present in `action.yml` at that commit.
+3. Added PyYAML 6.0.4 as a dev-only dependency (`uv add --dev pyyaml`); `.venv` reused.
+4. Wrote `tests/unit/test_ci_workflow.py` first (9 contract tests). Red run: 9 failed (`ci.yml` missing).
+5. Created `.github/workflows/ci.yml`. Green run: 9 passed. A mutation check applied 9 deliberate
+   violations to a scratch copy, and each was caught by its intended test.
+6. Updated `README.md` and `CLAUDE.md` (CI contract and starter state).
+7. Reviewed concurrency against the official GitHub documentation and corrected it (D22, test-first). Ran
+   actionlint through Docker: no findings.
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -139,6 +156,11 @@ workflow, D11). Post-merge verification passed (section 5).
 | D16 | Ruff line length 100; rules E, W, F, I, B, UP, SIM | User decision; common modern limit with import sorting and bug-prone-pattern checks |
 | D17 | Offline network guard for tests not marked `live` (patches `socket.create_connection`, `getaddrinfo`, `socket.connect`, `connect_ex`) | User decision; makes "offline by default" enforced instead of assumed. Limits documented in `tests/conftest.py` |
 | D18 | `.gitattributes` forces LF for text and keeps the diagram byte-exact (`-text`) | Consistent line endings despite the system `core.autocrlf=true` |
+| D19 | CI: one Linux job on `ubuntu-24.04`; triggers `push`, `pull_request`, `workflow_dispatch`; workflow runs only `uv python install`, `uv lock --check`, `uv sync --locked`, `uv run --locked python -m scripts.check` | User decision; CI and local checks are identical and quality logic is not duplicated |
+| D20 | Least privilege: `permissions: contents: read`, `persist-credentials: false`, no secrets | Public repository; CI needs no write access or credentials |
+| D21 | Actions pinned to verified full commit SHAs with version comments; uv pinned to 0.11.4 (enforced equal to `required-version`); cache keyed on `uv.lock` | Reproducibility and supply-chain safety |
+| D22 | Concurrency group `${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}` with `cancel-in-progress: true`: one group per branch or pull request, one group per commit on `main` | GitHub docs: a group holds one running and one pending run; `cancel-in-progress` cancels only the running one, and a newer run always replaces a pending one (default `queue: single`). A shared `main` group could therefore drop a pending `main` commit; a per-commit group guarantees each `main` commit a completed run. Scoping by workflow name never cancels other workflows. (`queue: max` cannot be combined with `cancel-in-progress: true`.) |
+| D23 | Feature branch `chore/ci-workflow` pushed to observe CI before merging (one-off exception to D11) | User decision; never merge an unverified workflow |
 
 ## 5. Verification results
 
@@ -214,11 +236,25 @@ immediately (D13).
 | Architecture diagram SHA-256 | `fba7feff…8c4f` | `fba7feff…8c4f` |
 | `.env` / `.venv` | untouched (0 bytes) / `pyvenv.cfg` unchanged, Python 3.13.12 | unchanged |
 
+### Task 04 (CI, local verification on `chore/ci-workflow`)
+
+| Check | Result |
+|:--|:--|
+| Red run of `tests/unit/test_ci_workflow.py` | 9 failed (`FileNotFoundError: .github/workflows/ci.yml`) |
+| `uv lock --check` / `uv sync --locked` | exit 0 / exit 0 (15 packages) |
+| `uv run --locked pytest tests/unit/test_ci_workflow.py -v` | 9 passed |
+| Mutation check (scratch copy) | 9 of 9 violations caught: unpinned action, write permission, persisted credentials, unlocked sync, uv version drift, concurrency, secret use, missing trigger, wrong runner |
+| `uv run --locked python -m scripts.check` | exit 0; format, lint, types, tests PASS; 38 tests passed (29 existing + 9 new) |
+| Concurrency correction (D22) | Red: updated contract test failed against the shared-`main`-group config; green after the fix; 3 concurrency mutations caught (shared `main` group, no workflow scope, no cancellation) |
+| actionlint 1.7.12 (Docker, by digest; `ci.yml` on stdin; no mounts; `--network none`; read-only root filesystem) | exit 0, no findings. Control with two deliberate errors: exit 1, both reported (`property "shaa" is not defined`, `unexpected key "timeout-minuts"`) |
+| Remote GitHub Actions run | **not yet observed**: requires commit and feature-branch push approval |
+
 ## 6. Pending work
 
 | Item | When |
 |:--|:--|
-| CI (`.github/workflows/`) running `uv run --locked python -m scripts.check` | Next foundation task |
+| Commit and push `chore/ci-workflow`, observe the GitHub Actions run for the pushed commit | Awaiting user approval |
+| Merge into `main` (`--no-ff`), local verification, push `main`, observe CI on `main` | After a passing branch run and merge approval |
 | CI access to reference data: clone upstream at `799585d` with `-c core.autocrlf=false`, or keep data-dependent tests out of default CI | Foundation |
 | Pydantic Settings that load `.env` and validate the documented variables | Foundation/configuration |
 | `.claude/` settings, rules and hook | When supplied by the user |
@@ -239,11 +275,16 @@ immediately (D13).
    the URLs and the pinned commit were confirmed with `git ls-remote`.
 5. `p1-policypilot/.venv/` is an untracked, ignored environment that predates Task 01; it is unused.
 6. The empty, ignored `.env` in the repository root (created outside this workflow) is kept untouched.
-7. No CI yet, so pushes and merges are verified only by local checks.
+7. CI is defined (Task 04) but has not yet run on GitHub; until a run passes, pushes are verified only by
+   local checks. CI cannot see `p1-policypilot/`; current tests do not need it. Data-dependent tests will
+   need a pinned upstream checkout (`-c core.autocrlf=false`) or must stay out of default CI.
 8. The offline network guard is a safety net, not a sandbox. It does not cover subprocesses or native sockets
    that bypass Python's `socket` module (for example asyncio's Windows Proactor `ConnectEx`). It also blocks
    loopback, so tests against a local Neo4j must be marked `live` or use fakes.
 9. `scripts` is importable in tests through the editable install's project-root `.pth` entry (see item 3).
+10. actionlint runs only locally (Docker, pinned by digest); it is not part of CI or `scripts.check`.
+11. `astral-sh/setup-uv` v10.4.2 was released on 2026-12-03, one day before pinning. It is an official
+    release built by the project's release bot, but it has had little public exposure.
 
 ## 8. Missing implementation components
 
@@ -251,7 +292,6 @@ immediately (D13).
 |:--|:--|:--|
 | Settings (Pydantic Settings, reference root, limits) | `app/core/` | Foundation |
 | Remaining test suites | `tests/integration`, `regression`, `end_to_end` | Foundation onward |
-| CI | `.github/workflows/` | Foundation |
 | Claude Code settings, rules, hook | `.claude/` | Deferred; user-supplied |
 | Evaluation skeleton | `app/evaluation/`, `scripts/run_evaluation.py` | Foundation |
 | Parsers and metadata catalog | `app/ingestion/`, `app/storage/` | Parsing/catalog |

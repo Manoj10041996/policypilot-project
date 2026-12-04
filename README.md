@@ -59,6 +59,15 @@ passes, otherwise 1. Everything runs offline: tests not marked `live` cannot ope
 connections (see `tests/conftest.py` for the guard and its limits). To fix formatting locally, run
 `uv run --locked python -m ruff format .`.
 
+## Continuous integration
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every push, pull request and manual dispatch, on
+`ubuntu-24.04` with uv 0.11.4 and the Python version from `.python-version`. It runs only
+`uv python install`, `uv lock --check`, `uv sync --locked` and
+`uv run --locked python -m scripts.check`, so CI and local checks are identical. The workflow token is
+read-only, actions are pinned to commit SHAs, and no secrets or reference data are used. Recent runs:
+`gh run list --workflow ci.yml`.
+
 ## Project documents
 
 - `CLAUDE.md`: development rules for this repository
