@@ -1,6 +1,6 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-04 (Task 04 — CI, on branch `chore/ci-workflow`, not yet committed; remote CI not yet observed).
+Last verified: 2026-12-04 (Task 04 — CI, completed and merged into `main`; GitHub Actions passing on `main`).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -18,8 +18,8 @@ Completed so far: repository preparation (Task 01) and the Python project bootst
 | Item | Value | How verified |
 |:--|:--|:--|
 | Implementation repository | `C:\policypilot-project` | `git status --short --branch` |
-| `main` | `4676450` (Task 03 documentation commit); equal to `origin/main` | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
-| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` (Task 04), uncommitted; to be pushed for CI verification (user-approved exception) | `git branch -vv`, `git ls-remote --heads origin` |
+| `main` | Task 04 merge `3fd91fb` plus this documentation commit; equal to `origin/main` after push | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
+| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23) | `git branch -vv`, `git ls-remote --heads origin` |
 | GitHub Actions | enabled; all actions allowed; default workflow token read-only | `gh api repos/…/actions/permissions`, `…/actions/permissions/workflow` |
 | Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` (public; owner has admin rights; `main` unprotected) | `gh repo view`, `gh api …/branches/main` |
 | Reference repository | `p1-policypilot/` — read-only, ignored by the implementation repo | `git check-ignore -v p1-policypilot` |
@@ -121,7 +121,12 @@ workflow, D11). Post-merge verification passed (section 5).
 5. Ruff reformatted `tests/unit/test_bootstrap.py` (layout only; all 9 bootstrap tests unchanged and passing).
 6. Updated `README.md` and `CLAUDE.md` (`scripts.check` contract, starter state).
 
-### Task 04 — Continuous integration (branch `chore/ci-workflow`, pending commit, push and remote CI run)
+### Task 04 — Continuous integration (completed; local `--no-ff` merge `3fd91fb`)
+
+Feature commit `104e5f6b31d7fb1a449df2bb7f36416599900f17` (`ci: run reproducible offline checks`) on
+`chore/ci-workflow`, pushed and verified by GitHub Actions, then merged locally into `main` with
+`git merge --no-ff` as `3fd91fb5bd743a15c38f954fcf50c5fef96c3d76` (parents `4676450`, `104e5f6`). No pull
+request. Local post-merge verification and the GitHub Actions run on `main` passed (section 5).
 
 1. Created `chore/ci-workflow` from verified `main` (`4676450`, equal to `origin/main`).
 2. Looked up and verified the latest releases with `gh api`: release tag → commit SHA, not a pre-release or
@@ -247,14 +252,20 @@ immediately (D13).
 | `uv run --locked python -m scripts.check` | exit 0; format, lint, types, tests PASS; 38 tests passed (29 existing + 9 new) |
 | Concurrency correction (D22) | Red: updated contract test failed against the shared-`main`-group config; green after the fix; 3 concurrency mutations caught (shared `main` group, no workflow scope, no cancellation) |
 | actionlint 1.7.12 (Docker, by digest; `ci.yml` on stdin; no mounts; `--network none`; read-only root filesystem) | exit 0, no findings. Control with two deliberate errors: exit 1, both reported (`property "shaa" is not defined`, `unexpected key "timeout-minuts"`) |
-| Remote GitHub Actions run | **not yet observed**: requires commit and feature-branch push approval |
+
+### Task 04 remote CI and post-merge verification
+
+| Check | Result |
+|:--|:--|
+| GitHub Actions, feature branch | Run [47396235620](https://github.com/Manoj10041996/policypilot-project/actions/runs/47396235620) for `104e5f6` (push): **success**; job 11 s (run 16 s); all 7 steps plus post steps succeeded; Linux runner `ubuntu-24.04`, uv 0.11.4, Python 3.13.12; format, lint, types, tests PASS; **38 passed**; token `Contents: read`; 0 warnings or annotations; cache miss (first run), cache saved |
+| Pre-merge | feature tree clean at `104e5f6` (equal to `origin/chore/ci-workflow`); `main` equal to `origin/main` at `4676450`; only the 7 expected files differ |
+| Post-merge local (`main` at `3fd91fb`) | `uv lock --check` exit 0; `uv sync --locked` exit 0 (editable package rebuilt, `.venv` not recreated); `scripts.check` exit 0, all 4 PASS, 38 passed; 20 tracked files `i/lf w/lf`; reference clean at `799585d`; diagram SHA unchanged; `.env` untouched; Python 3.13.12 |
+| GitHub Actions, `main` | Run [47397045581](https://github.com/Manoj10041996/policypilot-project/actions/runs/47397045581) for `3fd91fb` (push): **success**; job 16 s (run 20 s); all steps succeeded; 38 passed; 0 annotations; cache miss (expected: `main` cannot read caches created on other branches), cache saved for later runs |
 
 ## 6. Pending work
 
 | Item | When |
 |:--|:--|
-| Commit and push `chore/ci-workflow`, observe the GitHub Actions run for the pushed commit | Awaiting user approval |
-| Merge into `main` (`--no-ff`), local verification, push `main`, observe CI on `main` | After a passing branch run and merge approval |
 | CI access to reference data: clone upstream at `799585d` with `-c core.autocrlf=false`, or keep data-dependent tests out of default CI | Foundation |
 | Pydantic Settings that load `.env` and validate the documented variables | Foundation/configuration |
 | `.claude/` settings, rules and hook | When supplied by the user |
@@ -275,8 +286,8 @@ immediately (D13).
    the URLs and the pinned commit were confirmed with `git ls-remote`.
 5. `p1-policypilot/.venv/` is an untracked, ignored environment that predates Task 01; it is unused.
 6. The empty, ignored `.env` in the repository root (created outside this workflow) is kept untouched.
-7. CI is defined (Task 04) but has not yet run on GitHub; until a run passes, pushes are verified only by
-   local checks. CI cannot see `p1-policypilot/`; current tests do not need it. Data-dependent tests will
+7. CI (Task 04) runs only the offline checks on Linux; there is no Windows runner, actionlint runs only
+   locally, and `main` is unprotected, so a failing run does not block a push. CI cannot see `p1-policypilot/`; current tests do not need it. Data-dependent tests will
    need a pinned upstream checkout (`-c core.autocrlf=false`) or must stay out of default CI.
 8. The offline network guard is a safety net, not a sandbox. It does not cover subprocesses or native sockets
    that bypass Python's `socket` module (for example asyncio's Windows Proactor `ConnectEx`). It also blocks
