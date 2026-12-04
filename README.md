@@ -3,8 +3,8 @@
 Agentic RAG and knowledge-graph assistant that answers disputes and compliance questions for the
 fictional Harborline Bank with cited, date-aware answers. Learning project; not an authorized banking deployment.
 
-**Status:** Python project bootstrap only. Ingestion, question answering, change releases and
-evaluation are not implemented yet, so there is no ingest or ask command. Progress, decisions and
+**Status:** Python project bootstrap and offline quality checks only. Ingestion, question answering,
+change releases and evaluation are not implemented yet, so there is no ingest or ask command. Progress, decisions and
 open issues: [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md).
 Architecture: [`docs/policy-pilot-final.drawio.html`](docs/policy-pilot-final.drawio.html).
 
@@ -46,6 +46,18 @@ uv run --locked pytest -v
 ```
 
 Expected: the lock check passes, the import prints `0.1.0`, and all tests pass.
+
+## Quality checks
+
+```powershell
+uv run --locked python -m scripts.check
+```
+
+Runs, in order and always all four: `ruff format --check .`, `ruff check .`, `mypy app scripts`
+(strict) and `pytest -m "not live"`. It prints a PASS/FAIL summary and exits 0 only if every check
+passes, otherwise 1. Everything runs offline: tests not marked `live` cannot open network
+connections (see `tests/conftest.py` for the guard and its limits). To fix formatting locally, run
+`uv run --locked python -m ruff format .`.
 
 ## Project documents
 

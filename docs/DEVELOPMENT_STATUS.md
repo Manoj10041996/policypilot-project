@@ -1,6 +1,6 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-04 (Task 02 — Python project bootstrap, completed and merged into `main`).
+Last verified: 2026-12-04 (Task 03 — offline quality checks, on branch `chore/quality-checks`, not yet committed).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -18,8 +18,8 @@ Completed so far: repository preparation (Task 01) and the Python project bootst
 | Item | Value | How verified |
 |:--|:--|:--|
 | Implementation repository | `C:\policypilot-project` | `git status --short --branch` |
-| `main` | `f16f4c2` (merge of PR #1) plus this documentation commit; equal to `origin/main` | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
-| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin` | `git branch -vv`, `git ls-remote --heads origin` |
+| `main` | `30e5159` (Task 02 documentation commit); equal to `origin/main` | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
+| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` (Task 03), local only, uncommitted | `git branch -vv`, `git ls-remote --heads origin` |
 | Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` (public; owner has admin rights; `main` unprotected) | `gh repo view`, `gh api …/branches/main` |
 | Reference repository | `p1-policypilot/` — read-only, ignored by the implementation repo | `git check-ignore -v p1-policypilot` |
 | Reference remote | `origin` → `https://github.com/fnusatvik07/p1-policypilot.git` (upstream; never push) | `git ls-remote` shows `HEAD` = `799585d` |
@@ -36,6 +36,8 @@ Completed so far: repository preparation (Task 01) and the Python project bootst
 | uv (conflicting, not used) | 0.9.24 — `C:\Users\yendl\.local\bin\uv.exe` (see section 7) |
 | Python (`.venv`, uv-managed CPython) | 3.13.12, pinned in `.python-version` |
 | pytest (dev group) | 9.2.0 |
+| Ruff (dev group) | 0.17.6 |
+| mypy (dev group) | 2.4.1 |
 | Docker Compose | v5.4.0 |
 | Git | 2.53.0.windows.1 |
 | GitHub CLI (`gh`) | 2.106.1, authenticated as `Manoj10041996` |
@@ -94,6 +96,22 @@ Feature commit `4b6f12d` (`chore: bootstrap Python project with uv`) on `feat/py
 Recorded Task 02 completion and replaced GitHub Flow in `CLAUDE.md` with the simplified individual
 workflow (D11, D13), including the PowerShell Git pull guidance.
 
+### Task 03 — Offline quality checks (branch `chore/quality-checks`, pending commit and merge)
+
+1. Added `.gitattributes` (`* text=auto eol=lf`; diagram `-text`; binary formats). The system
+   `core.autocrlf=true` had checked out 10 tracked text files with CRLF. They were rewritten from the
+   index as LF. `git add --renormalize .` staged nothing, because stored content was already LF.
+   The diagram stayed byte-identical.
+2. Added Ruff 0.17.6 and mypy 2.4.1 as dev-only dependencies (`uv add --dev`); `.venv` reused.
+3. Wrote the tests first: `tests/unit/test_check.py` (14 runner tests with a fake command runner),
+   `tests/unit/test_network_guard.py` (5 guard tests) and `tests/unit/test_smoke.py` (1 offline smoke test).
+   The red run failed as expected (`scripts` missing, guard and smoke tests failing).
+4. Implemented `scripts/check.py` and `tests/conftest.py` (offline network guard), and configured Ruff
+   (line length 100, rules E/W/F/I/B/UP/SIM, reference data and artifacts excluded), mypy
+   (`strict`, `app` and `scripts`) and pytest (`-p pytester`).
+5. Ruff reformatted `tests/unit/test_bootstrap.py` (layout only; all 9 bootstrap tests unchanged and passing).
+6. Updated `README.md` and `CLAUDE.md` (`scripts.check` contract, starter state).
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -111,6 +129,11 @@ workflow (D11, D13), including the PowerShell Git pull guidance.
 | D11 | Simplified Git workflow (replaces GitHub Flow): `main` is stable and verified; significant tasks run on a local feature branch, merged locally with `git merge --no-ff` after approval and post-merge verification, then `main` is pushed. Pull requests optional; feature branches pushed only on request; small documentation-only changes may go directly to `main` with approval; no force-push | User decision (individual learning project) |
 | D12 | Stack and architecture unchanged from `CLAUDE.md` and the diagram | No change requested |
 | D13 | Network Git commands run non-interactively (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, timeout); prefer `git fetch` + `git merge --ff-only` over `git pull` | A PowerShell `git pull` hung on a hidden credential prompt after the PR #1 merge |
+| D14 | `scripts.check` runs tools as `python -m <tool>` with the current interpreter, not nested `uv run` | Same locked environment; avoids the older uv on the Git Bash PATH |
+| D15 | mypy checks `app` and `scripts` in strict mode | `scripts/check.py` is real code; tests are linted by Ruff and exercised by pytest |
+| D16 | Ruff line length 100; rules E, W, F, I, B, UP, SIM | User decision; common modern limit with import sorting and bug-prone-pattern checks |
+| D17 | Offline network guard for tests not marked `live` (patches `socket.create_connection`, `getaddrinfo`, `socket.connect`, `connect_ex`) | User decision; makes "offline by default" enforced instead of assumed. Limits documented in `tests/conftest.py` |
+| D18 | `.gitattributes` forces LF for text and keeps the diagram byte-exact (`-text`) | Consistent line endings despite the system `core.autocrlf=true` |
 
 ## 5. Verification results
 
@@ -160,12 +183,23 @@ data was lost: local `main` stayed at `3a68133` meanwhile. `git fetch` followed 
 origin/main`, run with `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never` and a timeout, completed
 immediately (D13).
 
+### Task 03 (offline quality checks, on `chore/quality-checks`)
+
+| Check | Result |
+|:--|:--|
+| Red run before implementation | `test_check.py` collection error (`No module named 'scripts'`); 6 smoke/guard tests failed; 9 bootstrap tests passed |
+| `uv run --locked python -m scripts.check` | **exit 0**: format, lint, types, tests all PASS; 29 tests passed |
+| Failure demo (temporary `app/_quality_failure_demo.py` with an unused import, bad formatting and a type error; deleted afterwards) | **exit 1**: format, lint and types FAIL, and tests still ran (29 passed); summary `3 of 4 checks failed` |
+| Files inspected by Ruff | the 9 Python files in `app/`, `scripts/` and `tests/`, plus `pyproject.toml`; none from `p1-policypilot/`, `.venv`, caches or `artifacts/` |
+| mypy strict | `Success: no issues found in 3 source files` |
+| Line endings | all tracked text files `i/lf w/lf`; diagram `-text`, SHA-256 unchanged |
+
 ## 6. Pending work
 
 | Item | When |
 |:--|:--|
-| Ruff, mypy, `scripts.check`, CI (`.github/workflows/`) | Next foundation task |
-| Line-ending policy for the implementation repo (`.gitattributes`). The system `core.autocrlf=true` currently stores our text files as LF | Foundation |
+| Commit `chore/quality-checks`, merge into `main` with `--no-ff`, post-merge verification, push `main` | Awaiting user approval |
+| CI (`.github/workflows/`) running `uv run --locked python -m scripts.check` | Next foundation task |
 | CI access to reference data: clone upstream at `799585d` with `-c core.autocrlf=false`, or keep data-dependent tests out of default CI | Foundation |
 | Pydantic Settings that load `.env` and validate the documented variables | Foundation/configuration |
 | `.claude/` settings, rules and hook | When supplied by the user |
@@ -187,13 +221,16 @@ immediately (D13).
 5. `p1-policypilot/.venv/` is an untracked, ignored environment that predates Task 01; it is unused.
 6. The empty, ignored `.env` in the repository root (created outside this workflow) is kept untouched.
 7. No CI yet, so pushes and merges are verified only by local checks.
+8. The offline network guard is a safety net, not a sandbox. It does not cover subprocesses or native sockets
+   that bypass Python's `socket` module (for example asyncio's Windows Proactor `ConnectEx`). It also blocks
+   loopback, so tests against a local Neo4j must be marked `live` or use fakes.
+9. `scripts` is importable in tests through the editable install's project-root `.pth` entry (see item 3).
 
 ## 8. Missing implementation components
 
 | Component | Target | Phase |
 |:--|:--|:--|
 | Settings (Pydantic Settings, reference root, limits) | `app/core/` | Foundation |
-| Ruff/mypy configuration, local check command | `pyproject.toml`, `scripts/check.py` | Foundation |
 | Remaining test suites | `tests/integration`, `regression`, `end_to_end` | Foundation onward |
 | CI | `.github/workflows/` | Foundation |
 | Claude Code settings, rules, hook | `.claude/` | Deferred; user-supplied |

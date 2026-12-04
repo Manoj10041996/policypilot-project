@@ -7,7 +7,9 @@ dependencies = []
 
 [dependency-groups]
 dev = [
+    "mypy>=2.4.1",
     "pytest>=9.2.0",
+    "ruff>=0.17.6",
 ]
 
 [build-system]
@@ -22,10 +24,25 @@ required-version = ">=0.11.4"
 module-name = "app"
 module-root = ""
 
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+# .gitignore is respected by default; these keep reference data and runtime state out even without Git.
+extend-exclude = ["p1-policypilot", "artifacts"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "UP", "SIM"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+files = ["app", "scripts"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # importlib mode keeps the project root off sys.path, so `import app` must come from the installed package.
-addopts = ["--strict-markers", "--import-mode=importlib"]
+# pytester runs the network-guard tests in an isolated pytest subprocess.
+addopts = ["--strict-markers", "--import-mode=importlib", "-p", "pytester"]
 markers = [
     "live: needs network access or paid external services; deselect with -m \"not live\"",
 ]
