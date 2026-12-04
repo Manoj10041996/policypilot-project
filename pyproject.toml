@@ -3,10 +3,17 @@ name = "policypilot-project"
 version = "0.1.0"
 description = "PolicyPilot: cited, date-aware policy assistant for fictional Harborline Bank disputes teams"
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "fastapi>=0.165.1",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.4",
+    "python-dotenv>=1.2.4",
+    "uvicorn>=0.55.0",
+]
 
 [dependency-groups]
 dev = [
+    "httpx2>=2.18.0",
     "mypy>=2.4.1",
     "pytest>=9.2.0",
     "pyyaml>=6.0.4",
@@ -38,6 +45,12 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM"]
 python_version = "3.13"
 strict = true
 files = ["app", "scripts"]
+plugins = ["pydantic.mypy"]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
