@@ -1,6 +1,6 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-04 (Task 02 — Python project bootstrap, branch `feat/python-bootstrap`).
+Last verified: 2026-12-04 (Task 02 — Python project bootstrap, completed and merged into `main`).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -18,9 +18,9 @@ Completed so far: repository preparation (Task 01) and the Python project bootst
 | Item | Value | How verified |
 |:--|:--|:--|
 | Implementation repository | `C:\policypilot-project` | `git status --short --branch` |
-| `main` | `3a68133` (Task 01), pushed; equal to `origin/main` | `git rev-parse main`, `git ls-remote origin refs/heads/main` |
-| Working branch | `feat/python-bootstrap` (Task 02, not yet committed) | `git status --short --branch` |
-| Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` | Task 01 push succeeded |
+| `main` | `f16f4c2` (merge of PR #1) plus this documentation commit; equal to `origin/main` | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
+| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin` | `git branch -vv`, `git ls-remote --heads origin` |
+| Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` (public; owner has admin rights; `main` unprotected) | `gh repo view`, `gh api …/branches/main` |
 | Reference repository | `p1-policypilot/` — read-only, ignored by the implementation repo | `git check-ignore -v p1-policypilot` |
 | Reference remote | `origin` → `https://github.com/fnusatvik07/p1-policypilot.git` (upstream; never push) | `git ls-remote` shows `HEAD` = `799585d` |
 | Reference commit | `799585d2cd0dd240c52252346fb61a0a59f85c59`, working tree clean | `git -C p1-policypilot status --short --branch` |
@@ -38,7 +38,7 @@ Completed so far: repository preparation (Task 01) and the Python project bootst
 | pytest (dev group) | 9.2.0 |
 | Docker Compose | v5.4.0 |
 | Git | 2.53.0.windows.1 |
-| GitHub CLI (`gh`) | not installed |
+| GitHub CLI (`gh`) | 2.106.1, authenticated as `Manoj10041996` |
 
 ### Supplied reference material (`p1-policypilot/`)
 
@@ -69,7 +69,12 @@ Completed so far: repository preparation (Task 01) and the Python project bootst
 4. Restored `p1-policypilot/.gitignore` from `799585d` (user-approved).
 5. Extended the root `.gitignore` with `.env.*`, `*.env`, `!.env.example`, `*.pyc` and `.cache/`.
 
-### Task 02 — Python project bootstrap (branch `feat/python-bootstrap`)
+### Task 02 — Python project bootstrap (completed; PR #1, merge commit `f16f4c2`)
+
+Feature commit `4b6f12d` (`chore: bootstrap Python project with uv`) on `feat/python-bootstrap`, merged into
+`main` through [PR #1](https://github.com/Manoj10041996/policypilot-project/pull/1) with merge commit
+`f16f4c28c9b8261e13aab6735901b851b9fc69b7` (parents `3a68133`, `4b6f12d`). Post-merge verification passed
+(section 5).
 
 1. Reused the existing `.venv` (Python 3.13.12; `pyvenv.cfg` untouched). Before syncing it contained
    no installed packages, so nothing was removed.
@@ -81,7 +86,13 @@ Completed so far: repository preparation (Task 01) and the Python project bootst
    the project is now installed in editable mode.
 5. Created `app/__init__.py` (version read from installed metadata), `.env.example` (empty credentials,
    documented defaults, model IDs and cost budget unset) and `README.md` (uv setup).
-6. Added `build/`, `dist/` and `*.egg-info/` to `.gitignore`. Added GitHub Flow rules to `CLAUDE.md`.
+6. Added `build/`, `dist/` and `*.egg-info/` to `.gitignore`. Added GitHub Flow rules to `CLAUDE.md`
+   (since replaced by the simplified workflow, D11).
+
+### Documentation update after Task 02 (direct commit to `main`, user-approved)
+
+Recorded Task 02 completion and replaced GitHub Flow in `CLAUDE.md` with the simplified individual
+workflow (D11, D13), including the PowerShell Git pull guidance.
 
 ## 4. Decisions
 
@@ -97,8 +108,9 @@ Completed so far: repository preparation (Task 01) and the Python project bootst
 | D8 | `uv_build` backend with `module-root = ""` (root-level `app/`, no `src/` layout); editable install | User decision; matches the `CLAUDE.md` layout |
 | D9 | Package version has one source: `pyproject.toml`, read at import time via `importlib.metadata` | Prevents version drift |
 | D10 | pytest `--import-mode=importlib`, no `__init__.py` in `tests/` | Keeps the project root off `sys.path`, so tests prove the installed package imports |
-| D11 | GitHub Flow: one short-lived branch per task from a clean, synced `main`; merge after checks with user approval | User decision |
+| D11 | Simplified Git workflow (replaces GitHub Flow): `main` is stable and verified; significant tasks run on a local feature branch, merged locally with `git merge --no-ff` after approval and post-merge verification, then `main` is pushed. Pull requests optional; feature branches pushed only on request; small documentation-only changes may go directly to `main` with approval; no force-push | User decision (individual learning project) |
 | D12 | Stack and architecture unchanged from `CLAUDE.md` and the diagram | No change requested |
+| D13 | Network Git commands run non-interactively (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`, timeout); prefer `git fetch` + `git merge --ff-only` over `git pull` | A PowerShell `git pull` hung on a hidden credential prompt after the PR #1 merge |
 
 ## 5. Verification results
 
@@ -127,11 +139,31 @@ CRLF and `data/real/cfpb-enforcement/index.csv` with mixed endings. Parsers must
 | Negative check: `.env.example` with a filled `OPENAI_API_KEY` | rejected by the placeholder test |
 | uv 0.9.24 against this project | refused: `Required uv version >=0.11.4 does not match the running version 0.9.24` |
 
+### Task 02 post-merge verification (on `main` at `f16f4c2`)
+
+| Check | Result |
+|:--|:--|
+| PR #1 before merge | `MERGEABLE` / `CLEAN`; 10 files, identical to the local commit; no required checks (no CI yet) |
+| Local `main` vs `origin/main` | both `f16f4c2`; working tree clean |
+| `uv lock --check` / `uv sync --locked` | exit 0 / exit 0 (editable package rebuilt after checkout; `.venv` not recreated, `pyvenv.cfg` unchanged) |
+| `uv run --locked python --version` | `Python 3.13.12` |
+| `uv run --locked python -c "import app; print(app.__version__)"` | `0.1.0` |
+| Isolated import from a temporary directory | `0.1.0` from `C:\policypilot-project\app\__init__.py` |
+| `uv run --locked pytest -v` | 9 passed |
+| Reference repository | clean at `799585d` |
+| Architecture diagram | SHA-256 unchanged (`fba7feff…8c4f`) |
+| Ignored empty `.env` | untouched (0 bytes) |
+
+**Resolved issue: PowerShell `git pull` hang.** After the merge, `git pull --ff-only origin main` in PowerShell
+stalled in `git-remote-https`, most likely on a hidden Git Credential Manager prompt, and was stopped. No
+data was lost: local `main` stayed at `3a68133` meanwhile. `git fetch` followed by `git merge --ff-only
+origin/main`, run with `GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never` and a timeout, completed
+immediately (D13).
+
 ## 6. Pending work
 
 | Item | When |
 |:--|:--|
-| Commit, push and merge `feat/python-bootstrap` | Awaiting user approval |
 | Ruff, mypy, `scripts.check`, CI (`.github/workflows/`) | Next foundation task |
 | Line-ending policy for the implementation repo (`.gitattributes`). The system `core.autocrlf=true` currently stores our text files as LF | Foundation |
 | CI access to reference data: clone upstream at `799585d` with `-c core.autocrlf=false`, or keep data-dependent tests out of default CI | Foundation |
@@ -153,7 +185,8 @@ CRLF and `data/real/cfpb-enforcement/index.csv` with mixed endings. Parsers must
 4. The README setup clone commands were not executed in this session (the existing clones were reused);
    the URLs and the pinned commit were confirmed with `git ls-remote`.
 5. `p1-policypilot/.venv/` is an untracked, ignored environment that predates Task 01; it is unused.
-6. `gh` is not installed; pull requests need it or the GitHub web UI.
+6. The empty, ignored `.env` in the repository root (created outside this workflow) is kept untouched.
+7. No CI yet, so pushes and merges are verified only by local checks.
 
 ## 8. Missing implementation components
 
