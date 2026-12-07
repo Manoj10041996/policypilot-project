@@ -1,6 +1,6 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-04 (Task 05 — contracts and health endpoint, completed and merged into `main`; Windows 179 passed + 9 documented skips; GitHub Actions 188 passed on `main`).
+Last verified: 2026-12-07 (Task 06 — source inventory, completed and merged into `main`; Windows 230 passed + 10 documented skips; GitHub Actions 234 passed + 6 skipped on `main`).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -10,16 +10,16 @@ fictional Harborline Bank disputes team. Requirements come from the upstream bri
 (`p1-policypilot/PROBLEM_STATEMENT.md`, `p1-policypilot/docs/*.md`); working rules are in
 `CLAUDE.md`; the approved architecture is `docs/policy-pilot-final.drawio.html`.
 
-Completed so far: repository preparation (Task 01) and the Python project bootstrap (Task 02).
-**No application logic exists yet**; the `app` package only exposes its version.
+Completed so far: Tasks 01–06 (repository preparation, bootstrap, quality checks, CI, contracts and
+health endpoint, read-only source inventory). No parsing, indexing, retrieval or answering exists yet.
 
 ## 2. Workspace
 
 | Item | Value | How verified |
 |:--|:--|:--|
 | Implementation repository | `C:\policypilot-project` | `git status --short --branch` |
-| `main` | Task 05 merge `8bb94aa` plus this documentation commit; equal to `origin/main` after push | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
-| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31) | `git branch -vv`, `git ls-remote --heads origin` |
+| `main` | Task 06 merge `d799ecf` plus this documentation commit; equal to `origin/main` after push | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
+| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31). `feat/source-inventory` at `e99a187`, merged; kept local only | `git branch -vv`, `git ls-remote --heads origin` |
 | GitHub Actions | enabled; all actions allowed; default workflow token read-only | `gh api repos/…/actions/permissions`, `…/actions/permissions/workflow` |
 | Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` (public; owner has admin rights; `main` unprotected) | `gh repo view`, `gh api …/branches/main` |
 | Reference repository | `p1-policypilot/` — read-only, ignored by the implementation repo | `git check-ignore -v p1-policypilot` |
@@ -170,7 +170,13 @@ pull request. Post-merge verification passed locally and on GitHub Actions (sect
    were already installed transitively). The PyPI package named `dotenv` was not used: it is a
    deprecated third-party package that only depends on `python-dotenv`.
 
-### Task 06 — Source inventory and loader (feature commit on `feat/source-inventory`; not merged)
+### Task 06 — Source inventory and loader (completed; local `--no-ff` merge `d799ecf`)
+
+Feature commit `6a3a5adbb09edc097b3665fee6f2d33838aaf1dc` (`feat: inventory source documents`) and rules
+commit `e99a1876def8ee7a417c00fc091ace5711180a5b` (`docs: add ingestion rules`) on `feat/source-inventory`,
+merged locally into `main` with `git merge --no-ff` as `d799ecf51f761a9b2e56143a562de1e9b9dee82e` (parents
+`16dddc1`, `e99a187`). No pull request; the feature branch was not pushed. Post-merge verification passed
+locally and on GitHub Actions (section 5).
 
 1. Read the user-supplied `.claude/rules/ingestion.md` (committed separately as `docs: add ingestion rules`
    after user approval) and inspected the corpus and registry read-only before designing.
@@ -365,12 +371,22 @@ Linux container: same image digest as Task 05. Input was a tar of the 43 non-ign
 files on stdin, followed by `git init` (the bootstrap tests call `git check-ignore`; without a
 repository 4 of them fail with `not a git repository`, an artefact of the container setup).
 
+### Task 06 post-merge verification
+
+| Check | Result |
+|:--|:--|
+| Pre-merge | `git fetch` exit 0; `main` equal to `origin/main` at `16dddc1` and an ancestor of the feature branch; feature tree clean; exactly the 10 expected files differ |
+| Post-merge local (`main` at `d799ecf`, Windows) | `uv lock --check` exit 0; `uv sync --locked` exit 0 (`.venv` not recreated); `scripts.check` exit 0, all 4 PASS, **230 passed, 10 skipped**; `python -m scripts.inventory` exit 0; all tracked text files `i/lf w/lf`; reference clean at `799585d` |
+| `.claude/rules/ingestion.md` | Rewritten by the branch switch and merge from the committed blob: now LF on disk (was CRLF as supplied), content identical to the commit (`git diff --quiet HEAD` exit 0) |
+| Push | `16dddc1..d799ecf main -> main`; `main` equal to `origin/main` |
+| GitHub Actions, `main` | Run [47836290355](https://github.com/Manoj10041996/policypilot-project/actions/runs/47836290355) for `d799ecf` (push): **success**; job 19 s; **234 passed, 6 skipped** (corpus integration tests: no reference clone in CI); all 4 checks PASS |
+
 ## 6. Pending work
 
 | Item | When |
 |:--|:--|
 | CI access to reference data: clone upstream at `799585d` with `-c core.autocrlf=false`, or keep data-dependent tests out of default CI | Foundation |
-| `.claude/` settings, rules and hook | When supplied by the user |
+| `.claude/settings.json`, `.claude/hooks/check_command.py`, `.claude/rules/evaluation.md`, `.claude/rules/frontend.md` (`ingestion.md` supplied 2026-12-07) | When supplied by the user |
 
 ## 7. Unresolved issues and risks
 
