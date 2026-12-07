@@ -3,9 +3,10 @@
 Agentic RAG and knowledge-graph assistant that answers disputes and compliance questions for the
 fictional Harborline Bank with cited, date-aware answers. Learning project; not an authorized banking deployment.
 
-**Status:** foundation only: offline quality checks, CI, validated settings, request/answer
-contracts and a health endpoint. Ingestion, question answering, change releases and evaluation are
-not implemented yet, so there is no ingest or ask command. Progress, decisions and
+**Status:** foundation plus a read-only source inventory: offline quality checks, CI, validated
+settings, request/answer contracts, a health endpoint and a corpus inventory command. Document
+parsing, indexing, question answering, change releases and evaluation are not implemented yet, so
+there is no ingest or ask command. Progress, decisions and
 open issues: [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md).
 Architecture: [`docs/policy-pilot-final.drawio.html`](docs/policy-pilot-final.drawio.html).
 
@@ -59,7 +60,9 @@ Runs, in order and always all four: `ruff format --check .`, `ruff check .`, `my
 passes, otherwise 1. Everything runs offline: tests not marked `live` cannot open network
 connections (see `tests/conftest.py` for the guard and its limits). The API integration tests are
 skipped on Windows (the guard blocks the loopback connection asyncio needs there) and run on Linux,
-including CI. To fix formatting locally, run
+including CI. The corpus inventory integration tests need the reference clone, so CI skips them;
+the symbolic-link test is skipped where links cannot be created (Windows without that privilege).
+To fix formatting locally, run
 `uv run --locked python -m ruff format .`.
 
 ## Configuration
@@ -68,6 +71,27 @@ Settings come from environment variables and an optional `.env` file in the curr
 using the names in `.env.example` (environment variables win over `.env`). Empty values count as
 unset, unknown `POLICYPILOT_*` names are rejected, and errors never print values. No credential or
 budget is needed to start the API; paid operations will require `POLICYPILOT_MAX_RUN_COST_USD`.
+
+## Source inventory (read-only)
+
+```powershell
+uv run --locked python -m scripts.inventory            # JSON summary on stdout
+uv run --locked python -m scripts.inventory --entries  # plus one record per file
+```
+
+Lists every file under `p1-policypilot/data/corpus` (or `--reference-root`, default
+`POLICYPILOT_REFERENCE_ROOT`) with its system (top-level folder), format, size, SHA-256 of the
+original bytes and a status. It reconciles the files with `data/registry/dms_export.csv`. Statuses
+come from **structural checks only**: PDF header and `%%EOF`, an intact Office Open XML package
+with its main part, UTF-8 HTML with an `<html>` element, and email `From`/`Date` headers without
+parse defects. Passing them does not mean the text can be extracted; that is decided by the
+parsers in a later phase. Duplicate registry paths and identical-content files are listed, not
+resolved. It writes nothing. Exit code 0 means every file is structurally valid and reconciled,
+1 means problems are listed in the output, and 2 means the input or configuration is unusable.
+
+At reference commit `799585d` the command exits 0. It reports 364 files (5 systems, 6 formats,
+all structurally valid) and 365 registry rows, with no unregistered files and no missing paths. One
+registry path has two rows, and two pairs of files have identical content.
 
 ## API (health check only)
 

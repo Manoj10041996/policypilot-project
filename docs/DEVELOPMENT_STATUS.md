@@ -170,6 +170,26 @@ pull request. Post-merge verification passed locally and on GitHub Actions (sect
    were already installed transitively). The PyPI package named `dotenv` was not used: it is a
    deprecated third-party package that only depends on `python-dotenv`.
 
+### Task 06 — Source inventory and loader (feature commit on `feat/source-inventory`; not merged)
+
+1. Read the user-supplied `.claude/rules/ingestion.md` (committed separately as `docs: add ingestion rules`
+   after user approval) and inspected the corpus and registry read-only before designing.
+2. Tests first: `tests/unit/test_inventory.py`, `tests/unit/test_inventory_cli.py` and
+   `tests/integration/test_corpus_inventory.py`. Red run: all three failed to import
+   (`No module named 'app.ingestion'`).
+3. Implemented `app/ingestion/inventory.py` (stdlib and Pydantic only; no new dependencies) and the
+   thin CLI `scripts/inventory.py`. Updated `README.md` and the `CLAUDE.md` starter state.
+4. Real corpus (reference `799585d`): 364 files; 5 systems (email 20, policy-portal 65,
+   shared-drive 9, sharepoint 173, wiki 97); 6 formats (docx 159, html 98, pdf 66, eml 20, xlsx 13,
+   pptx 8); all 364 structurally valid; 365 registry rows; 0 unregistered files; 0 missing registry
+   paths. Reported, not resolved: one registry path with two rows
+   (`sharepoint/Disputes Ops Library/Reference/Approval Authority Matrix.xlsx`, rows 355 and 356:
+   XLS-APPROVAL v1 `superseded` and v2 `active`, one file on disk) and two identical-content pairs
+   (POL-001 v3 PDF and its shared-drive "(copy)"; the liability-limits wiki page and its SharePoint
+   copy). The data guide says "one row per file", but the registry has 365 rows for 364 files.
+   No checksums are supplied for corpus files (`MANIFEST.json` covers only `data/real/`), so SHA-256
+   values are recorded but cannot be compared.
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -205,6 +225,11 @@ pull request. Post-merge verification passed locally and on GitHub Actions (sect
 | D29 | Prediction serializer, evaluation schema and lifecycle/status models deferred | `.claude/rules/evaluation.md` and `.claude/rules/ingestion.md` are missing |
 | D30 | API integration tests (`tests/integration/test_api_health.py`) are skipped on Windows only (`skipif(sys.platform == "win32")`, reason in the module); not `live`; the offline guard is unchanged | User decision (option B); they run on Linux locally (Docker) and in CI |
 | D31 | Task 05 feature branch pushed for CI verification before merging (task-specific exception to D11) | User decision; API tests must pass on Linux CI before merge |
+| D32 | Inventory readability = stdlib **structural** validation (status `structurally_valid`), explicitly not document parsing; no parser or OCR dependencies yet | User decision (Task 06); parsing is the next phase |
+| D33 | Systems are the top-level corpus folders; formats come from the lower-case extension and must pass the format's structural check (a mismatch is `invalid_structure`); registry rows are joined by exact relative POSIX path, values kept raw | Folder layout is the stable source signal; reconciliation of registry values is a later task |
+| D34 | Fatal for the inventory (`ok` false, CLI exit 1): any non-valid file, unregistered file, registry path with no file, or file outside a system folder. Reported but not fatal: duplicate registry paths and identical-content groups | User decision; known supplied duplicates must not block ingestion |
+| D35 | Corpus counts live only in the integration test, which skips (with a reason) when the reference clone is absent, as in CI | User decision; no hard-coded counts in business logic |
+| D36 | Links and junctions are refused (`refused_link`), never followed; non-regular files are `not_regular_file`; OOXML packages declaring more than 256 MiB uncompressed are rejected before decompression | Restrict file access to the source root; untrusted documents |
 
 ## 5. Verification results
 
@@ -325,6 +350,21 @@ Re-run on the exact staged 37-file tree before the commit: 188 passed, all 4 che
 | Post-merge local (`main` at `8bb94aa`, Windows) | `uv lock --check` exit 0; `uv sync --locked` exit 0 (editable package rebuilt, `.venv` not recreated); `scripts.check` exit 0, all 4 PASS; **179 passed, 9 skipped** (each with the D30 reason), 0 failed or errors; guard identical to the previous `main`; 37 tracked files `i/lf w/lf`; reference clean at `799585d`; diagram SHA unchanged; `.env` untouched |
 | GitHub Actions, `main` | Run [47406424509](https://github.com/Manoj10041996/policypilot-project/actions/runs/47406424509) for `8bb94aa` (push): **success**; job 23 s (run 28 s); **188 passed, 0 skipped**; all 4 checks PASS |
 
+### Task 06 (local verification on `feat/source-inventory`, before commit)
+
+| Check | Windows (`.venv`, uv 0.11.4) | Linux container |
+|:--|:--|:--|
+| Red run (new tests, before implementation) | 3 collection errors (`No module named 'app.ingestion'`) | n/a |
+| New tests (`test_inventory.py`, `test_inventory_cli.py`, `test_corpus_inventory.py`) | 51 passed, 1 skipped (symlink test: no symlink privilege) | 46 passed (symlink test included), 6 skipped (no reference corpus) |
+| `scripts.check` | exit 0; format, lint, types, tests PASS; **230 passed, 10 skipped** (9 API per D30, 1 symlink) | exit 0; all 4 PASS; **234 passed, 6 skipped** (corpus integration tests) |
+| `python -m scripts.inventory` (real corpus) | exit 0; counts as in section 3 | n/a |
+| `python -m scripts.inventory --reference-root does-not-exist` | exit 2, `corpus directory not found` | n/a |
+| Reference clone after runs | `git -C p1-policypilot status --short` empty; `HEAD` `799585d`; integration test confirms size and mtime of all 364 files and the registry unchanged | n/a |
+
+Linux container: same image digest as Task 05. Input was a tar of the 43 non-ignored, non-`.claude`
+files on stdin, followed by `git init` (the bootstrap tests call `git check-ignore`; without a
+repository 4 of them fail with `not a git repository`, an artefact of the container setup).
+
 ## 6. Pending work
 
 | Item | When |
@@ -369,8 +409,15 @@ Re-run on the exact staged 37-file tree before the commit: 188 passed, all 4 che
 14. Uvicorn's own startup and shutdown lines are plain text; only application records are JSON.
 15. FastAPI 0.165 requires `opentelemetry-api` 1.46.0, which emits one `DeprecationWarning` per test run;
     FastAPI telemetry is switched off (D28) and nothing is exported.
-16. The prediction serializer, evaluation schema and lifecycle/status models remain deferred until
-    `.claude/rules/evaluation.md` and `.claude/rules/ingestion.md` are supplied (D29).
+16. The prediction serializer and evaluation schema remain deferred until
+    `.claude/rules/evaluation.md` is supplied (D29). `.claude/rules/ingestion.md` was supplied on
+    2026-12-07; lifecycle and status models are scheduled for their own ingestion tasks.
+17. Inventory checks are structural only (D32): a scanned or text-less PDF, or an OOXML package
+    whose XML is malformed, still counts as `structurally_valid`. Non-UTF-8 HTML is reported as
+    `invalid_structure` (none in the supplied corpus). Each file is read fully into memory (largest
+    supplied file 1.3 MB).
+18. The registry disagrees with the data guide's "one row per file" (365 rows, 364 files): see Task 06
+    item 4. The inventory reports the disagreement and does not resolve it.
 
 ## 8. Missing implementation components
 
