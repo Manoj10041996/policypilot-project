@@ -1,5 +1,5 @@
-"""Parsed-document contract shared by every format parser (HTML and email now; PDF, DOCX, XLSX and
-PPTX later).
+"""Parsed-document contract shared by every format parser (HTML, email, XLSX and PPTX now; PDF and
+DOCX later).
 
 A parser turns the raw bytes of one file into a ``ParsedDocument``: one exact ``canonical_text``
 plus an ordered list of ``TextBlock`` objects that point into it. Offsets are Python string indices
@@ -9,8 +9,9 @@ stored text verbatim.
 
 ``SourceLocator`` says where a block came from inside the file. It is deterministic (the same bytes
 give the same locators) and deliberately holds no file path, document ID or version: those come
-from the inventory and from metadata reconciliation. ``page``, ``sheet``, ``cell_range`` and
-``slide`` are reserved for the PDF, XLSX and PPTX parsers and stay ``None`` for HTML and email.
+from the inventory and from metadata reconciliation. ``sheet`` and ``cell_range`` (XLSX) and
+``slide`` (PPTX) are set by those parsers; ``page`` is reserved for PDF. Each XLSX ``TableCell``
+also carries its own cell coordinate in ``ref``.
 
 Nothing here is normalised for retrieval; that is a later, separate step.
 """
@@ -24,6 +25,9 @@ from app.ingestion.inventory import SourceFormat
 
 NonNegative = Annotated[int, Field(ge=0)]
 Positive = Annotated[int, Field(ge=1)]
+_COORDINATE = r"[A-Z]{1,3}[1-9][0-9]*"
+CellRef = Annotated[str, Field(pattern=rf"^{_COORDINATE}$")]  # one cell, e.g. "B4"
+CellRange = Annotated[str, Field(pattern=rf"^{_COORDINATE}(:{_COORDINATE})?$")]  # "B4" or "A4:C4"
 
 
 class _Frozen(BaseModel):
@@ -36,6 +40,8 @@ class BlockKind(StrEnum):
     LIST_ITEM = "list_item"
     TABLE_ROW = "table_row"
     EMAIL_HEADERS = "email_headers"  # the header lines that open one message of an email thread
+    # a paragraph of a slide's speaker notes, not shown on the slide itself
+    SPEAKER_NOTES = "speaker_notes"
 
 
 class SourceLocator(_Frozen):
@@ -45,14 +51,21 @@ class SourceLocator(_Frozen):
     row_index: NonNegative | None = None  # rows numbered within their table
     message_index: NonNegative | None = None  # email message, 0 = first in the file
     page: Positive | None = None  # reserved: PDF
-    sheet: str | None = None  # reserved: XLSX
-    cell_range: str | None = None  # reserved: XLSX
-    slide: Positive | None = None  # reserved: PPTX
+    sheet: str | None = None  # XLSX worksheet name, as written
+    cell_range: CellRange | None = None  # XLSX cells of the block within ``sheet``
+    slide: Positive | None = None  # PPTX slide number in presentation order, 1 = first
+
+    @model_validator(mode="after")
+    def _check_sheet(self) -> Self:
+        if self.cell_range is not None and self.sheet is None:
+            raise ValueError("cell_range requires sheet")
+        return self
 
 
 class TableCell(_Frozen):
     header: str | None  # text of the column header cell; None for header rows or unmatched columns
     text: str  # may be empty
+    ref: CellRef | None = None  # XLSX cell coordinate; None for HTML and PPTX tables
 
 
 class TextBlock(_Frozen):
@@ -130,7 +143,9 @@ class ParsedDocument(_Frozen):
     title: str | None
     canonical_text: str
     blocks: Annotated[tuple[TextBlock, ...], Field(min_length=1)]
-    headers: tuple[HeaderField, ...] = ()  # email envelope headers, in order
+    # Document-level fields as written, in order: email envelope headers, or OOXML core properties
+    # (e.g. "dcterms:created"). Never parsed or trusted as policy dates.
+    headers: tuple[HeaderField, ...] = ()
     messages: tuple[EmailMessage, ...] = ()
     warnings: tuple[str, ...] = ()
 

@@ -1,6 +1,10 @@
 """One entry point for every format; formats without a parser fail explicitly."""
 
+import io
+
 import pytest
+from openpyxl import Workbook
+from pptx import Presentation
 
 from app.ingestion.inventory import SourceFormat
 from app.ingestion.parsers import PARSERS, parse_document
@@ -10,15 +14,36 @@ HTML = b"<html><head><title>t</title></head><body><h1>Heading</h1><p>Body.</p></
 EML = b"From: a@example.test\nDate: Mon, 07 Jan 2030 22:18:00 -0000\nSubject: s\n\nHello.\n"
 
 
-def test_html_and_email_are_routed_to_their_parsers() -> None:
+def xlsx_bytes() -> bytes:
+    workbook = Workbook()
+    workbook.active["A1"] = "Cell"  # type: ignore[index]
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def pptx_bytes() -> bytes:
+    deck = Presentation()
+    deck.slides.add_slide(deck.slide_layouts[5]).shapes.title.text = "Slide"  # type: ignore[union-attr]
+    buffer = io.BytesIO()
+    deck.save(buffer)
+    return buffer.getvalue()
+
+
+def test_formats_are_routed_to_their_parsers() -> None:
     assert parse_document(SourceFormat.HTML, HTML).parser == "html"
     assert parse_document(SourceFormat.EML, EML).parser == "eml"
-    assert set(PARSERS) == {SourceFormat.HTML, SourceFormat.EML}
+    assert parse_document(SourceFormat.XLSX, xlsx_bytes()).parser == "xlsx"
+    assert parse_document(SourceFormat.PPTX, pptx_bytes()).parser == "pptx"
+    assert set(PARSERS) == {
+        SourceFormat.HTML,
+        SourceFormat.EML,
+        SourceFormat.XLSX,
+        SourceFormat.PPTX,
+    }
 
 
-@pytest.mark.parametrize(
-    "source_format", [SourceFormat.PDF, SourceFormat.DOCX, SourceFormat.XLSX, SourceFormat.PPTX]
-)
+@pytest.mark.parametrize("source_format", [SourceFormat.PDF, SourceFormat.DOCX])
 def test_formats_without_a_parser_raise(source_format: SourceFormat) -> None:
     with pytest.raises(ParserNotAvailableError) as error:
         parse_document(source_format, b"anything")

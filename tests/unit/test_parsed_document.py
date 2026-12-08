@@ -154,6 +154,57 @@ def test_reserved_locator_fields_default_to_none() -> None:
     assert (locator.table_index, locator.row_index, locator.message_index) == (None,) * 3
 
 
+def test_spreadsheet_locators_and_cell_refs() -> None:
+    row = TextBlock(
+        kind=BlockKind.TABLE_ROW,
+        text="Effective | 2021-09-01",
+        char_start=0,
+        char_end=22,
+        cells=(
+            TableCell(header=None, text="Effective", ref="A4"),
+            TableCell(header=None, text="2021-09-01", ref="B4"),
+        ),
+        locator=SourceLocator(
+            block_index=0, sheet="About", cell_range="A4:B4", table_index=1, row_index=3
+        ),
+    )
+    assert [cell.ref for cell in row.cells] == ["A4", "B4"]
+    assert (row.locator.sheet, row.locator.cell_range) == ("About", "A4:B4")
+    assert TableCell(header="H", text="x").ref is None  # HTML cells have no coordinate
+    assert SourceLocator(block_index=0, sheet="S", cell_range="XFD1048576").cell_range
+
+
+@pytest.mark.parametrize("ref", ["b4", "A0", "4B", "A4:B4", "ABCD1", ""])
+def test_cell_ref_must_be_a_single_coordinate(ref: str) -> None:
+    with pytest.raises(ValidationError):
+        TableCell(header=None, text="x", ref=ref)
+
+
+@pytest.mark.parametrize("cell_range", ["A4:", "a4:b4", "A4-B4", "A0:B1", ""])
+def test_cell_range_must_be_a_coordinate_or_range(cell_range: str) -> None:
+    with pytest.raises(ValidationError):
+        SourceLocator(block_index=0, sheet="S", cell_range=cell_range)
+
+
+def test_cell_range_requires_a_sheet() -> None:
+    with pytest.raises(ValidationError, match="sheet"):
+        SourceLocator(block_index=0, cell_range="A1:B1")
+
+
+def test_speaker_notes_block_with_slide_locator() -> None:
+    notes = TextBlock(
+        kind=BlockKind.SPEAKER_NOTES,
+        text="Open by framing the course.",
+        char_start=0,
+        char_end=27,
+        locator=SourceLocator(block_index=0, section_path=("Objectives",), slide=2),
+    )
+    assert notes.kind == "speaker_notes"
+    assert notes.locator.slide == 2
+    with pytest.raises(ValidationError):
+        SourceLocator(block_index=0, slide=0)  # slides are numbered from 1
+
+
 def test_models_are_frozen() -> None:
     doc = document((heading(), paragraph()))
     with pytest.raises(ValidationError):

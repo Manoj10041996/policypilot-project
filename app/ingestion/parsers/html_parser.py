@@ -25,7 +25,13 @@ from bs4.exceptions import ParserRejectedMarkup
 
 from app.ingestion.inventory import SourceFormat
 from app.ingestion.models import BlockKind, ParsedDocument, TableCell
-from app.ingestion.parsers.base import DocumentParseError, PendingBlock, assemble, sha256_hex
+from app.ingestion.parsers.base import (
+    CELL_SEPARATOR,
+    DocumentParseError,
+    PendingBlock,
+    assemble,
+    sha256_hex,
+)
 
 PARSER_NAME: Final = "html"
 PARSER_VERSION: Final = f"1+beautifulsoup4-{version('beautifulsoup4')}"
@@ -262,7 +268,7 @@ class _Extractor:
             self.pending.append(
                 PendingBlock(
                     kind=BlockKind.TABLE_ROW,
-                    text=" | ".join(texts),
+                    text=CELL_SEPARATOR.join(texts),
                     section_path=self._section_path,
                     cells=row_cells,
                     is_header_row=is_header,

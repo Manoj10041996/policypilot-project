@@ -11,9 +11,16 @@ from app.ingestion.models import ParsedDocument
 from app.ingestion.parsers.base import ParserNotAvailableError
 from app.ingestion.parsers.email_parser import parse_email
 from app.ingestion.parsers.html_parser import parse_html
+from app.ingestion.parsers.pptx_parser import parse_pptx
+from app.ingestion.parsers.xlsx_parser import parse_xlsx
 
 PARSERS: Final[Mapping[SourceFormat, Callable[[bytes], ParsedDocument]]] = MappingProxyType(
-    {SourceFormat.HTML: parse_html, SourceFormat.EML: parse_email}
+    {
+        SourceFormat.HTML: parse_html,
+        SourceFormat.EML: parse_email,
+        SourceFormat.XLSX: parse_xlsx,
+        SourceFormat.PPTX: parse_pptx,
+    }
 )
 
 

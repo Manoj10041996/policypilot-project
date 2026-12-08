@@ -229,6 +229,31 @@ implementation files and Task 07 dependency change unchanged. The backup is kept
    to its column header), 3,376 list items, 1,368 paragraphs, 60 email header blocks; email message
    counts equal separators + 1, and each email's canonical text equals its decoded body.
 
+### Task 08 — XLSX and PPTX parsers (feature commit on `feat/xlsx-pptx-parsers`; not merged)
+
+1. Added `openpyxl==3.1.5` and `python-pptx==1.0.2` (runtime; python-pptx pulls lxml 6.2.1,
+   Pillow 13.0.0, XlsxWriter 3.3.5) and `types-openpyxl==3.1.5.20261204` (dev) with `uv add`.
+   python-pptx ships `py.typed`; mypy configuration unchanged.
+2. Tests first: `tests/unit/test_parse_xlsx.py` (23), `test_parse_pptx.py` (15),
+   `tests/integration/test_parse_corpus_xlsx_pptx.py` (8), plus contract (+14) and dispatch tests.
+   Red run: the 2 parser modules missing; 9 contract/dispatch failures; 8 corpus errors.
+3. Contract (backward-compatible): `TableCell.ref` (cell coordinate), `BlockKind.SPEAKER_NOTES`,
+   validated `SourceLocator.cell_range` (requires `sheet`), `PendingBlock.sheet/cell_range/slide`;
+   shared `CELL_SEPARATOR` (HTML now uses it too). New `app/ingestion/parsers/ooxml.py`: structural
+   pre-check, load-error wrapping and raw core properties; `xlsx_parser.py`; `pptx_parser.py`.
+4. First green run found 2 parser defects, both fixed test-first: an unbounded openpyxl `iter_rows`
+   creates cells from A1 (widened the used area), and an uncached formula cell at the end of a row
+   was trimmed away (now kept as an empty cell). 3 test-side mistakes were corrected: openpyxl cannot
+   reload an empty chart sheet it wrote; the corpus uses absolute relationship targets
+   (`/xl/worksheets/sheet1.xml`); a spot-check value came from a survey regex that skipped texts
+   over 80 characters (the parser's text matched the slide XML).
+5. Real corpus: all 13 workbooks and 8 decks parse with 0 failures and 0 warnings: 26 sheet headings,
+   365 table rows (every stored cell present with its sheet, coordinate and value; 13 bold header
+   rows; 13 About sheets without headers); 126 slide headings, 510 paragraphs, 126 speaker-notes
+   blocks, all equal to the slide and notes XML read independently. Core properties are generator
+   output (workbooks: `dc:creator` = `openpyxl`, 2026-11-23; decks: python-pptx template, "Steve
+   Canny", 2013) and are stored raw, never used as dates.
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -275,6 +300,13 @@ implementation files and Task 07 dependency change unchanged. The backup is kept
 | D40 | Table rows are blocks (`cells` with their column `header`, `" \| "` joined text); header rows from `<thead>` or all-`th` rows; `colspan` expanded; `rowspan` and nested tables reported as warnings | Preserve header-to-cell relationships without guessing |
 | D41 | Email canonical text = exact decoded `text/plain` body (strict charset decode, line endings kept); thread split at a `---` line followed by `From:`; in-body and envelope headers kept as written; dates never parsed or reconciled | Messages and headers preserved; reconciliation is a later task |
 | D42 | Every parse failure raises `DocumentParseError(format, reason)`; formats without a parser raise its subclass `ParserNotAvailableError` | Explicit failure reporting |
+| D43 | XLSX: one heading per worksheet (workbook order), one table-row block per non-empty row with `sheet`, `cell_range` (`A3:D3`) and per-cell `ref`; `row_index` = Excel row − 1; cells from the sheet's first used column to the row's last non-empty (or formula) cell | Worksheet/cell locators for citations |
+| D44 | XLSX header row = first non-empty row only when all its non-empty cells are bold in the file; data cells take their column's header; About sheets (no bold) keep key/value rows without headers and are not interpreted | User-approved for this corpus; no guessing from content; metadata extraction is a later task |
+| D45 | XLSX values: text exactly (whitespace-only = empty), integers and integral floats without `.0`, other floats shortest round-trip, `TRUE`/`FALSE`, ISO dates; display formats not applied (reported) | Exact values, no hidden normalisation |
+| D46 | Formulas are never executed: cached results are used with a "may be stale" warning; a missing cached result leaves the cell empty with a warning | User decision |
+| D47 | PPTX: slides in presentation order, `slide` from 1; title placeholder = heading and section path; other paragraphs in shape order (groups included; `\v` line breaks → `\n`; surrounding whitespace trimmed); tables with the table's own first-row header flag; notes body paragraphs as `speaker_notes` after the slide content | Slide locators and notes preserved separately |
+| D48 | OOXML core properties are read from the package XML as written into `headers` (`dc:`, `dcterms:`, `cp:` names); empty ones omitted; `title` only from `dc:title`; never used as effective dates. The libraries' own property objects are not used because they fill defaults | User decision; no invented metadata |
+| D49 | OOXML parsers run the inventory structural check first; library load errors become `could not be opened (<ExceptionType>)`; partial extraction (merged cells, hidden content, comments, charts, drawings, pictures, error values, number formats, library notices) is reported in `warnings` | Explicit failure and partial-extraction reporting |
 
 ## 5. Verification results
 
@@ -443,6 +475,20 @@ fixed without changing behaviour. Container input: tar of the 54 non-ignored fil
 | Push | `e34ba83..2ef19c0 main -> main`; `main` equal to `origin/main` |
 | GitHub Actions, `main` | Run [47995728627](https://github.com/Manoj10041996/policypilot-project/actions/runs/47995728627) for `2ef19c0` (push): **success**; job 18 s; **302 passed, 13 skipped** (corpus integration tests: no reference clone in CI); all 4 checks PASS |
 | GitHub Pages | The same push triggered `pages-build-deployment` (run 47995727214, success): Pages is enabled with source `main:/docs` and publishes it at a public URL (see risk 22) |
+| Documentation commit | `15f523f` pushed (`2ef19c0..15f523f`); run [47996684457](https://github.com/Manoj10041996/policypilot-project/actions/runs/47996684457): **success**, 302 passed, 13 skipped |
+
+### Task 08 (local verification on `feat/xlsx-pptx-parsers`, before commit)
+
+| Check | Windows (`.venv`, uv 0.11.4) | Linux container |
+|:--|:--|:--|
+| Red run | 2 collection errors (parser modules missing); 9 failed, 8 errors in contract/dispatch/corpus tests | n/a |
+| New and changed test files (83 tests) | 78 passed, 5 failed on first green run (see Task 08 item 4); 83 passed after fixes | corpus tests skipped |
+| `scripts.check` | exit 0; format, lint, types, tests PASS; **363 passed, 10 skipped** | exit 0; all 4 PASS; **352 passed, 21 skipped** (no reference corpus) |
+| `uv lock --check` | exit 0 | `uv sync --locked` exit 0 |
+| Reference clone | clean at `799585d`; integration test confirms XLSX/PPTX size, mtime and SHA-256 unchanged | n/a |
+
+mypy strict found two typing gaps (shape text frames, `iter_rows` keyword arguments); fixed without
+behaviour change. Container input: tar of the 59 non-ignored files plus `git init`.
 
 ## 6. Pending work
 
@@ -510,6 +556,13 @@ fixed without changing behaviour. Container input: tar of the 54 non-ignored fil
     — this status file and the architecture diagram — at `https://manoj10041996.github.io/policypilot-project/`.
     The repository is already public, so nothing new is exposed; keep secrets and PII out of `docs/`.
     Disabling Pages is a user decision.
+23. XLSX (Task 08): display formats are not applied (raw values, with a warning); merged ranges keep
+    their value in the top-left cell only; shared formulas, pivot tables, data validation and
+    defined names are not interpreted; charts and drawings are reported, not extracted. PPTX: text in
+    pictures, charts, SmartArt and embedded objects is not extracted; slide-master/layout text and
+    alt text are ignored. None of these occur in the supplied corpus.
+24. The bold-first-row header rule fits this corpus (13/13 data sheets bold, 13/13 About sheets not);
+    other workbooks may mark headers differently and would then have no header mapping.
 
 ## 8. Missing implementation components
 
@@ -518,7 +571,7 @@ fixed without changing behaviour. Container input: tar of the 54 non-ignored fil
 | Remaining test suites | `tests/integration`, `regression`, `end_to_end` | Foundation onward |
 | Claude Code settings, rules, hook | `.claude/` | Deferred; user-supplied |
 | Evaluation skeleton | `app/evaluation/`, `scripts/run_evaluation.py` | Foundation |
-| PDF, DOCX, XLSX and PPTX parsers (HTML and email done) and the metadata catalog | `app/ingestion/parsers/`, `app/storage/` | Parsing/catalog |
+| PDF and DOCX parsers (HTML, email, XLSX and PPTX done) and the metadata catalog | `app/ingestion/parsers/`, `app/storage/` | Parsing/catalog |
 | Lifecycle and version eligibility | `app/lifecycle/` | Parsing/catalog |
 | Pinecone LightRAG adapter, Neo4j | `app/storage/`, `compose.yaml` | Storage compatibility |
 | Indexing and retrieval | `app/retrieval/`, `app/knowledge_graph/`, `scripts/ingest.py` | Indexing/retrieval |
