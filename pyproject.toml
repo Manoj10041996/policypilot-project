@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "PolicyPilot: cited, date-aware policy assistant for fictional Harborline Bank disputes teams"
 requires-python = ">=3.13"
 dependencies = [
+    "beautifulsoup4==4.15.0",
     "fastapi>=0.165.1",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",

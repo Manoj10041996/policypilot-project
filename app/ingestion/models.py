@@ -1,0 +1,167 @@
+"""Parsed-document contract shared by every format parser (HTML and email now; PDF, DOCX, XLSX and
+PPTX later).
+
+A parser turns the raw bytes of one file into a ``ParsedDocument``: one exact ``canonical_text``
+plus an ordered list of ``TextBlock`` objects that point into it. Offsets are Python string indices
+(Unicode code points) into ``canonical_text``, and the model refuses any block whose text is not
+exactly ``canonical_text[char_start:char_end]``, so a citation located by offsets always quotes the
+stored text verbatim.
+
+``SourceLocator`` says where a block came from inside the file. It is deterministic (the same bytes
+give the same locators) and deliberately holds no file path, document ID or version: those come
+from the inventory and from metadata reconciliation. ``page``, ``sheet``, ``cell_range`` and
+``slide`` are reserved for the PDF, XLSX and PPTX parsers and stay ``None`` for HTML and email.
+
+Nothing here is normalised for retrieval; that is a later, separate step.
+"""
+
+from enum import StrEnum
+from typing import Annotated, Self
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app.ingestion.inventory import SourceFormat
+
+NonNegative = Annotated[int, Field(ge=0)]
+Positive = Annotated[int, Field(ge=1)]
+
+
+class _Frozen(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class BlockKind(StrEnum):
+    HEADING = "heading"
+    PARAGRAPH = "paragraph"
+    LIST_ITEM = "list_item"
+    TABLE_ROW = "table_row"
+    EMAIL_HEADERS = "email_headers"  # the header lines that open one message of an email thread
+
+
+class SourceLocator(_Frozen):
+    block_index: NonNegative  # position of the block in ParsedDocument.blocks
+    section_path: tuple[str, ...] = ()  # heading texts above the block, outermost first
+    table_index: NonNegative | None = None  # tables numbered in document order
+    row_index: NonNegative | None = None  # rows numbered within their table
+    message_index: NonNegative | None = None  # email message, 0 = first in the file
+    page: Positive | None = None  # reserved: PDF
+    sheet: str | None = None  # reserved: XLSX
+    cell_range: str | None = None  # reserved: XLSX
+    slide: Positive | None = None  # reserved: PPTX
+
+
+class TableCell(_Frozen):
+    header: str | None  # text of the column header cell; None for header rows or unmatched columns
+    text: str  # may be empty
+
+
+class TextBlock(_Frozen):
+    kind: BlockKind
+    text: Annotated[str, Field(min_length=1)]
+    char_start: NonNegative
+    char_end: NonNegative
+    locator: SourceLocator
+    heading_level: Annotated[int, Field(ge=1, le=6)] | None = None
+    cells: tuple[TableCell, ...] = ()
+    is_header_row: bool = False
+    list_depth: Positive | None = None  # 1 = top-level list
+    list_ordinal: Positive | None = None  # item number in an ordered list; None for bullets
+
+    @model_validator(mode="after")
+    def _check_kind_fields(self) -> Self:
+        if self.char_end - self.char_start != len(self.text):
+            raise ValueError("char_end - char_start must equal the length of text")
+        is_heading = self.kind is BlockKind.HEADING
+        is_row = self.kind is BlockKind.TABLE_ROW
+        is_item = self.kind is BlockKind.LIST_ITEM
+        if is_heading != (self.heading_level is not None):
+            raise ValueError("heading_level is required for headings and only allowed for them")
+        if is_row != bool(self.cells):
+            raise ValueError("cells are required for table rows and only allowed for them")
+        if self.is_header_row and not is_row:
+            raise ValueError("is_header_row is only allowed for table rows")
+        if is_item != (self.list_depth is not None):
+            raise ValueError("list_depth is required for list items and only allowed for them")
+        if self.list_ordinal is not None and not is_item:
+            raise ValueError("list_ordinal is only allowed for list items")
+        if is_row != (self.locator.table_index is not None and self.locator.row_index is not None):
+            raise ValueError("table rows, and only table rows, need table_index and row_index")
+        return self
+
+
+class HeaderField(_Frozen):
+    name: Annotated[str, Field(min_length=1)]
+    value: str  # as written (unfolded, surrounding whitespace removed); never parsed
+
+
+class EmailMessage(_Frozen):
+    """One message of an email thread, as character spans into ``canonical_text``."""
+
+    index: NonNegative
+    headers: tuple[HeaderField, ...]  # in-body header lines of this message, in order
+    char_start: NonNegative
+    char_end: NonNegative
+    header_start: NonNegative | None = None
+    header_end: NonNegative | None = None
+    body_start: NonNegative | None = None
+    body_end: NonNegative | None = None
+
+    @model_validator(mode="after")
+    def _check_spans(self) -> Self:
+        if self.char_start >= self.char_end:
+            raise ValueError("message span must not be empty")
+        for start, end in ((self.header_start, self.header_end), (self.body_start, self.body_end)):
+            if (start is None) != (end is None):
+                raise ValueError("span start and end must both be set or both be None")
+            if (
+                start is not None
+                and end is not None
+                and not (self.char_start <= start < end <= self.char_end)
+            ):
+                raise ValueError("header and body spans must lie inside the message span")
+        return self
+
+
+class ParsedDocument(_Frozen):
+    source_format: SourceFormat
+    input_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]  # of the exact input bytes
+    parser: str
+    parser_version: str
+    title: str | None
+    canonical_text: str
+    blocks: Annotated[tuple[TextBlock, ...], Field(min_length=1)]
+    headers: tuple[HeaderField, ...] = ()  # email envelope headers, in order
+    messages: tuple[EmailMessage, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _check_offsets(self) -> Self:
+        length = len(self.canonical_text)
+        previous_end = 0
+        for position, message in enumerate(self.messages):
+            if message.index != position:
+                raise ValueError(f"message index {message.index} at position {position}")
+            if message.char_start < previous_end or message.char_end > length:
+                raise ValueError(
+                    f"message {position} overlaps another or is outside canonical_text"
+                )
+            previous_end = message.char_end
+        previous_end = 0
+        for position, block in enumerate(self.blocks):
+            if block.locator.block_index != position:
+                raise ValueError(f"block_index {block.locator.block_index} at position {position}")
+            if block.char_end > length:
+                raise ValueError(f"block {position} lies outside canonical_text")
+            if block.char_start < previous_end:
+                raise ValueError(f"block {position} overlaps the previous block or is out of order")
+            if self.canonical_text[block.char_start : block.char_end] != block.text:
+                raise ValueError(f"block {position} text differs from its canonical_text slice")
+            previous_end = block.char_end
+            message_index = block.locator.message_index
+            if message_index is not None:
+                if message_index >= len(self.messages):
+                    raise ValueError(f"block {position} refers to a missing message")
+                owner = self.messages[message_index]
+                if not owner.char_start <= block.char_start < block.char_end <= owner.char_end:
+                    raise ValueError(f"block {position} lies outside its message")
+        return self
