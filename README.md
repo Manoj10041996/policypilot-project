@@ -3,10 +3,10 @@
 Agentic RAG and knowledge-graph assistant that answers disputes and compliance questions for the
 fictional Harborline Bank with cited, date-aware answers. Learning project; not an authorized banking deployment.
 
-**Status:** foundation plus a read-only source inventory: offline quality checks, CI, validated
-settings, request/answer contracts, a health endpoint and a corpus inventory command. Document
-parsing, indexing, question answering, change releases and evaluation are not implemented yet, so
-there is no ingest or ask command. Progress, decisions and
+**Status:** foundation plus a read-only source inventory and HTML/email parsers (a library module;
+no command yet): offline quality checks, CI, validated settings, request/answer contracts, a health
+endpoint and a corpus inventory command. PDF/DOCX/XLSX/PPTX parsing, indexing, question answering,
+change releases and evaluation are not implemented yet, so there is no ingest or ask command. Progress, decisions and
 open issues: [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md).
 Architecture: [`docs/policy-pilot-final.drawio.html`](docs/policy-pilot-final.drawio.html).
 
@@ -60,7 +60,7 @@ Runs, in order and always all four: `ruff format --check .`, `ruff check .`, `my
 passes, otherwise 1. Everything runs offline: tests not marked `live` cannot open network
 connections (see `tests/conftest.py` for the guard and its limits). The API integration tests are
 skipped on Windows (the guard blocks the loopback connection asyncio needs there) and run on Linux,
-including CI. The corpus inventory integration tests need the reference clone, so CI skips them;
+including CI. The corpus inventory and corpus parsing integration tests need the reference clone, so CI skips them;
 the symbolic-link test is skipped where links cannot be created (Windows without that privilege).
 To fix formatting locally, run
 `uv run --locked python -m ruff format .`.

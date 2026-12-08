@@ -1,0 +1,32 @@
+"""One entry point for every format; formats without a parser fail explicitly."""
+
+import pytest
+
+from app.ingestion.inventory import SourceFormat
+from app.ingestion.parsers import PARSERS, parse_document
+from app.ingestion.parsers.base import DocumentParseError, ParserNotAvailableError
+
+HTML = b"<html><head><title>t</title></head><body><h1>Heading</h1><p>Body.</p></body></html>"
+EML = b"From: a@example.test\nDate: Mon, 07 Jan 2030 22:18:00 -0000\nSubject: s\n\nHello.\n"
+
+
+def test_html_and_email_are_routed_to_their_parsers() -> None:
+    assert parse_document(SourceFormat.HTML, HTML).parser == "html"
+    assert parse_document(SourceFormat.EML, EML).parser == "eml"
+    assert set(PARSERS) == {SourceFormat.HTML, SourceFormat.EML}
+
+
+@pytest.mark.parametrize(
+    "source_format", [SourceFormat.PDF, SourceFormat.DOCX, SourceFormat.XLSX, SourceFormat.PPTX]
+)
+def test_formats_without_a_parser_raise(source_format: SourceFormat) -> None:
+    with pytest.raises(ParserNotAvailableError) as error:
+        parse_document(source_format, b"anything")
+    assert error.value.source_format is source_format
+    assert "no parser" in error.value.reason
+    assert isinstance(error.value, DocumentParseError)  # one exception type for callers to report
+
+
+def test_parse_error_message_names_format_and_reason() -> None:
+    error = DocumentParseError(SourceFormat.HTML, "no <body> element")
+    assert str(error) == "html: no <body> element"

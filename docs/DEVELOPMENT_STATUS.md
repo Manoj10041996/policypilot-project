@@ -196,6 +196,39 @@ locally and on GitHub Actions (section 5).
    No checksums are supplied for corpus files (`MANIFEST.json` covers only `data/real/`), so SHA-256
    values are recorded but cannot be compared.
 
+### Incident — reference clone moved into `docs/` (2026-12-07, recovered)
+
+Just after 08:00 local time, while Task 07 was starting, the contents of `p1-policypilot/` were moved
+into this repository's `docs/` folder by something outside this workflow (cause not confirmed; the
+old clone's config showed it had been open in VS Code, so an accidental drag-and-drop is plausible).
+626 of the 628 tracked files were moved; the clone's `.git`, its unused `.venv`, `.gitignore` and
+`.nojekyll` were lost (not in the Recycle Bin). Nothing was staged or committed.
+Recovery (user-approved, no destructive commands): the filesystem was confirmed stable (two identical
+snapshots, 30 s apart); the 626 files were copied to `C:\policypilot-recovery-2026-12-07\` and the
+copy verified by SHA-256 manifest; upstream was re-cloned with `--no-checkout -c core.autocrlf=false`
+(`main` at `799585d`); every moved file was compared with its commit blob (626 identical, 2 missing,
+0 different, 0 extra); the 9 items were moved back without overwriting; `git reset -q` (index only)
+and `git restore --source=HEAD -- .gitignore .nojekyll` completed the clone. Verified afterwards:
+clean status at `799585d`, all 628 files identical to the commit, MANIFEST 218/218, release files 5/5,
+364 corpus files, 365 registry rows, `scripts.inventory` exit 0, `scripts.check` all PASS, and the
+implementation files and Task 07 dependency change unchanged. The backup is kept at the user's request.
+
+### Task 07 — HTML and email parsers (feature commit on `feat/html-email-parsers`; not merged)
+
+1. Added `beautifulsoup4==4.15.0` (runtime, user-approved; pulls `soupsieve` 4.1.4; ships type hints)
+   with `uv add`. HTML uses BeautifulSoup's standard-library `html.parser` backend; email uses only
+   the standard `email` package.
+2. Tests first: `tests/unit/test_parsed_document.py`, `test_parse_html.py`, `test_parse_eml.py`,
+   `test_parsers_dispatch.py` and `tests/integration/test_parse_corpus_html_eml.py`. Red run: 5
+   collection errors (`app.ingestion.models` / `app.ingestion.parsers` missing).
+3. Implemented the shared contract `app/ingestion/models.py` (`ParsedDocument`, `TextBlock`,
+   `SourceLocator`, `TableCell`, `HeaderField`, `EmailMessage`) and `app/ingestion/parsers/`
+   (`base.py`, `html_parser.py`, `email_parser.py`, `parse_document` in `__init__.py`).
+4. Real corpus: all 98 HTML and 20 email files parse with 0 failures and 0 warnings: 759 headings
+   (equal to the `h1`–`h6` tags), 308 table rows (equal to the `<tr>` elements; every data cell maps
+   to its column header), 3,376 list items, 1,368 paragraphs, 60 email header blocks; email message
+   counts equal separators + 1, and each email's canonical text equals its decoded body.
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -236,6 +269,12 @@ locally and on GitHub Actions (section 5).
 | D34 | Fatal for the inventory (`ok` false, CLI exit 1): any non-valid file, unregistered file, registry path with no file, or file outside a system folder. Reported but not fatal: duplicate registry paths and identical-content groups | User decision; known supplied duplicates must not block ingestion |
 | D35 | Corpus counts live only in the integration test, which skips (with a reason) when the reference clone is absent, as in CI | User decision; no hard-coded counts in business logic |
 | D36 | Links and junctions are refused (`refused_link`), never followed; non-regular files are `not_regular_file`; OOXML packages declaring more than 256 MiB uncompressed are rejected before decompression | Restrict file access to the source root; untrusted documents |
+| D37 | One parsed-document contract for every format: exact `canonical_text`, ordered blocks with code-point offsets validated against it (slice equality, in order, no overlap), deterministic `SourceLocator` without path or doc ID; `page`, `sheet`, `cell_range`, `slide` reserved for later parsers | Verbatim citations need exact offsets; future parsers reuse it |
+| D38 | HTML text follows browser rendering (ASCII whitespace collapsed, `<br>` = newline, entities decoded, NBSP and typography kept); constructed canonical text joins blocks with one newline; head/script/style/template/noscript/comments excluded; links never followed | User-approved; no further normalisation (retrieval text is a later step) |
+| D39 | Each text node joins exactly one block (block elements flush the buffer); paragraphs inside a list item stay list items; list numbers stored in `list_ordinal`, never inserted into text | No duplicate evidence; corpus has 761 `<p>` inside `<li>` |
+| D40 | Table rows are blocks (`cells` with their column `header`, `" \| "` joined text); header rows from `<thead>` or all-`th` rows; `colspan` expanded; `rowspan` and nested tables reported as warnings | Preserve header-to-cell relationships without guessing |
+| D41 | Email canonical text = exact decoded `text/plain` body (strict charset decode, line endings kept); thread split at a `---` line followed by `From:`; in-body and envelope headers kept as written; dates never parsed or reconciled | Messages and headers preserved; reconciliation is a later task |
+| D42 | Every parse failure raises `DocumentParseError(format, reason)`; formats without a parser raise its subclass `ParserNotAvailableError` | Explicit failure reporting |
 
 ## 5. Verification results
 
@@ -381,6 +420,20 @@ repository 4 of them fail with `not a git repository`, an artefact of the contai
 | Push | `16dddc1..d799ecf main -> main`; `main` equal to `origin/main` |
 | GitHub Actions, `main` | Run [47836290355](https://github.com/Manoj10041996/policypilot-project/actions/runs/47836290355) for `d799ecf` (push): **success**; job 19 s; **234 passed, 6 skipped** (corpus integration tests: no reference clone in CI); all 4 checks PASS |
 
+### Task 07 (local verification on `feat/html-email-parsers`, before commit)
+
+| Check | Windows (`.venv`, uv 0.11.4) | Linux container |
+|:--|:--|:--|
+| Red run (new tests, before implementation) | 5 collection errors (modules missing) | n/a |
+| New tests (75: contract 19, HTML 26, email 17, dispatch 6, corpus integration 7) | 75 passed on the first green run | 68 passed, 7 skipped (no reference corpus) |
+| `scripts.check` | exit 0; format, lint, types, tests PASS; **305 passed, 10 skipped** | exit 0; all 4 PASS; **302 passed, 13 skipped** |
+| `uv lock --check` | exit 0 | `uv sync --locked` exit 0 |
+| Reference clone | clean at `799585d` after all runs; integration test confirms HTML/email sizes and mtimes unchanged | n/a |
+
+First full run found formatting, 3 lint findings (line length, an f-string without placeholders, a
+nested `if`) and one mypy error (`NavigableString`/`Tag` must be imported from `bs4.element`); all were
+fixed without changing behaviour. Container input: tar of the 54 non-ignored files plus `git init`.
+
 ## 6. Pending work
 
 | Item | When |
@@ -434,6 +487,15 @@ repository 4 of them fail with `not a git repository`, an artefact of the contai
     supplied file 1.3 MB).
 18. The registry disagrees with the data guide's "one row per file" (365 rows, 364 files): see Task 06
     item 4. The inventory reports the disagreement and does not resolve it.
+19. HTML parsing (Task 07) requires UTF-8 and a `<body>` element; images produce no text (no `alt`
+    extraction); `rowspan` is reported, not expanded. Email parsing uses the `text/plain` part only;
+    attachments and HTML alternatives are not parsed (attachments are listed as warnings). None of
+    these occur in the supplied corpus.
+20. The supplied threads use one in-body date format (`Mon, Jul 9, 2018 4:18 PM`) that can disagree
+    with the envelope `Date` (EML-001: `04:18:00 -0000`). Both are stored as written; metadata
+    reconciliation must decide which applies.
+21. Reference-clone integrity depends on nothing moving it (see the 2026-12-07 incident). Consider a
+    read-only ACL or keeping the clone outside the workspace; not done (needs a user decision).
 
 ## 8. Missing implementation components
 
@@ -442,7 +504,7 @@ repository 4 of them fail with `not a git repository`, an artefact of the contai
 | Remaining test suites | `tests/integration`, `regression`, `end_to_end` | Foundation onward |
 | Claude Code settings, rules, hook | `.claude/` | Deferred; user-supplied |
 | Evaluation skeleton | `app/evaluation/`, `scripts/run_evaluation.py` | Foundation |
-| Parsers and metadata catalog | `app/ingestion/`, `app/storage/` | Parsing/catalog |
+| PDF, DOCX, XLSX and PPTX parsers (HTML and email done) and the metadata catalog | `app/ingestion/parsers/`, `app/storage/` | Parsing/catalog |
 | Lifecycle and version eligibility | `app/lifecycle/` | Parsing/catalog |
 | Pinecone LightRAG adapter, Neo4j | `app/storage/`, `compose.yaml` | Storage compatibility |
 | Indexing and retrieval | `app/retrieval/`, `app/knowledge_graph/`, `scripts/ingest.py` | Indexing/retrieval |
