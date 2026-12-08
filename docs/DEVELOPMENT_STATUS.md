@@ -1,6 +1,6 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-08 (Task 09A — PDF and DOCX parsers, implemented and verified on `feat/pdf-docx-parsers`, not yet committed; Windows 428 passed + 10 documented skips; Linux container 405 passed + 33 skipped. `main` at `2cd3048`: GitHub Actions 352 passed + 21 skipped).
+Last verified: 2026-12-08 (Task 09A — PDF and DOCX parsers, committed `cff5b6a` and merged locally into `main` with `--no-ff` merge `a5017eb`; not yet pushed; post-merge Windows 428 passed + 10 documented skips; Linux container 405 passed + 33 skipped before commit).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -18,8 +18,8 @@ health endpoint, read-only source inventory). No parsing, indexing, retrieval or
 | Item | Value | How verified |
 |:--|:--|:--|
 | Implementation repository | `C:\policypilot-project` | `git status --short --branch` |
-| `main` | `2cd3048` (Task 08 documentation after merge `b864995`); equal to `origin/main` | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
-| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31). `feat/source-inventory` at `e99a187`, merged; kept local only. `feat/html-email-parsers` at `3fec024`, merged; kept local only. `feat/xlsx-pptx-parsers` at `ba14bd8`, merged; kept local only | `git branch -vv`, `git ls-remote --heads origin` |
+| `main` | Task 09A merge `a5017eb` (2 commits ahead of `origin/main` at `2cd3048`; push pending approval) | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
+| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31). `feat/source-inventory` at `e99a187`, merged; kept local only. `feat/html-email-parsers` at `3fec024`, merged; kept local only. `feat/xlsx-pptx-parsers` at `ba14bd8`, merged; kept local only. `feat/pdf-docx-parsers` at `cff5b6a`, merged; kept local only | `git branch -vv`, `git ls-remote --heads origin` |
 | GitHub Actions | enabled; all actions allowed; default workflow token read-only | `gh api repos/…/actions/permissions`, `…/actions/permissions/workflow` |
 | Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` (public; owner has admin rights; `main` unprotected) | `gh repo view`, `gh api …/branches/main` |
 | Reference repository | `p1-policypilot/` — read-only, ignored by the implementation repo | `git check-ignore -v p1-policypilot` |
@@ -254,7 +254,7 @@ implementation files and Task 07 dependency change unchanged. The backup is kept
    output (workbooks: `dc:creator` = `openpyxl`, 2026-11-23; decks: python-pptx template, "Steve
    Canny", 2013) and are stored raw, never used as dates.
 
-### Task 09A — PDF and DOCX parsers (implemented on `feat/pdf-docx-parsers`; not yet committed)
+### Task 09A — PDF and DOCX parsers (completed; commit `cff5b6a`, local `--no-ff` merge `a5017eb`)
 
 Task 09 is split by user decision: 09A parses PDFs with a text layer and DOCX files; 09B (OCR for the
 7 image-only PDFs) needs a separate plan and approval.
@@ -572,12 +572,23 @@ non-ignored files, then `git init`. The 10 Windows skips are the 9 API tests (as
 `socketpair` blocked by the offline guard) and the symlink test; the 33 Linux skips are all corpus
 integration tests.
 
+### Task 09A post-merge verification
+
+| Check | Result |
+|:--|:--|
+| Pre-commit review | 17 staged files, all Task 09A (`app/`, `tests/`, `CLAUDE.md`, `README.md`, this file, `pyproject.toml`, `uv.lock`); no reference data, binaries or secrets; `uv.lock` changes limited to the 8 added packages and a PyPy marker split for Python ≥ 3.15; LF endings; `git diff --check` clean |
+| Pre-merge | feature tree clean; `git fetch` exit 0; `main` equal to `origin/main` at `2cd3048` and an ancestor of `cff5b6a` |
+| Merge | `git merge --no-ff` → `a5017eb`; 17 files, +3,016 / −42, identical to the reviewed commit |
+| Post-merge local (`main` at `a5017eb`, Windows, uv 0.11.4) | `uv lock --check` exit 0; `uv sync --locked` exit 0; `scripts.check` exit 0, all 4 PASS, **428 passed, 10 skipped**, 1 warning (third-party FastAPI/OpenTelemetry deprecation in `.venv`); `python -m scripts.inventory` exit 0, `"ok": true`; all 51 tracked `app`/`tests` files `i/lf w/lf` |
+| Reference clone | clean at `799585d2cd0dd240c52252346fb61a0a59f85c59`, `core.autocrlf=false` |
+| GitHub Actions | not run: `main` not pushed (awaiting approval) |
+
 ## 6. Pending work
 
 | Item | When |
 |:--|:--|
 | CI access to reference data: clone upstream at `799585d` with `-c core.autocrlf=false`, or keep data-dependent tests out of default CI | Foundation |
-| Task 09A — PDF and DOCX parsers (implemented; awaiting commit approval) | Parsing/catalog |
+| Push `main` (Task 09A merge `a5017eb` and its documentation) and confirm GitHub Actions on the pushed commit | On user approval |
 | Task 09B — OCR for the 7 image-only PDFs (plan to be presented for separate approval: word confidence, metadata checked against the images, citation eligibility, scanned tables, licensing) | Parsing/catalog |
 | Task 10 — not yet specified | — |
 | Task 11 — normalize canonical text and fingerprint content (planned; deferred by D50 until Task 09 is done, then revisited for the whole corpus) | Parsing/catalog |
