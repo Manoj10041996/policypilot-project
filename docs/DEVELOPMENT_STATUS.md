@@ -1,6 +1,6 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-08 (Task 07 — HTML and email parsers, completed and merged into `main`; Windows 305 passed + 10 documented skips; GitHub Actions 302 passed + 13 skipped on `main`).
+Last verified: 2026-12-08 (Task 08 — XLSX and PPTX parsers, completed and merged into `main`; Windows 363 passed + 10 documented skips; GitHub Actions 352 passed + 21 skipped on `main`).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -18,8 +18,8 @@ health endpoint, read-only source inventory). No parsing, indexing, retrieval or
 | Item | Value | How verified |
 |:--|:--|:--|
 | Implementation repository | `C:\policypilot-project` | `git status --short --branch` |
-| `main` | Task 07 merge `2ef19c0` plus this documentation commit; equal to `origin/main` after push | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
-| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31). `feat/source-inventory` at `e99a187`, merged; kept local only. `feat/html-email-parsers` at `3fec024`, merged; kept local only | `git branch -vv`, `git ls-remote --heads origin` |
+| `main` | Task 08 merge `b864995` plus this documentation commit; equal to `origin/main` after push | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
+| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31). `feat/source-inventory` at `e99a187`, merged; kept local only. `feat/html-email-parsers` at `3fec024`, merged; kept local only. `feat/xlsx-pptx-parsers` at `ba14bd8`, merged; kept local only | `git branch -vv`, `git ls-remote --heads origin` |
 | GitHub Actions | enabled; all actions allowed; default workflow token read-only | `gh api repos/…/actions/permissions`, `…/actions/permissions/workflow` |
 | Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` (public; owner has admin rights; `main` unprotected) | `gh repo view`, `gh api …/branches/main` |
 | Reference repository | `p1-policypilot/` — read-only, ignored by the implementation repo | `git check-ignore -v p1-policypilot` |
@@ -229,7 +229,7 @@ implementation files and Task 07 dependency change unchanged. The backup is kept
    to its column header), 3,376 list items, 1,368 paragraphs, 60 email header blocks; email message
    counts equal separators + 1, and each email's canonical text equals its decoded body.
 
-### Task 08 — XLSX and PPTX parsers (feature commit on `feat/xlsx-pptx-parsers`; not merged)
+### Task 08 — XLSX and PPTX parsers (completed; local `--no-ff` merge `b864995`)
 
 1. Added `openpyxl==3.1.5` and `python-pptx==1.0.2` (runtime; python-pptx pulls lxml 6.2.1,
    Pillow 13.0.0, XlsxWriter 3.3.5) and `types-openpyxl==3.1.5.20261204` (dev) with `uv add`.
@@ -307,6 +307,7 @@ implementation files and Task 07 dependency change unchanged. The backup is kept
 | D47 | PPTX: slides in presentation order, `slide` from 1; title placeholder = heading and section path; other paragraphs in shape order (groups included; `\v` line breaks → `\n`; surrounding whitespace trimmed); tables with the table's own first-row header flag; notes body paragraphs as `speaker_notes` after the slide content | Slide locators and notes preserved separately |
 | D48 | OOXML core properties are read from the package XML as written into `headers` (`dc:`, `dcterms:`, `cp:` names); empty ones omitted; `title` only from `dc:title`; never used as effective dates. The libraries' own property objects are not used because they fill defaults | User decision; no invented metadata |
 | D49 | OOXML parsers run the inventory structural check first; library load errors become `could not be opened (<ExceptionType>)`; partial extraction (merged cells, hidden content, comments, charts, drawings, pictures, error values, number formats, library notices) is reported in `warnings` | Explicit failure and partial-extraction reporting |
+| D50 | Task order: finish all document parsers (Task 09, PDF and DOCX) before normalization and fingerprinting (Task 11); the Task 11 plan was presented and deferred. Task numbers are kept as assigned (Task 10 not yet specified) | User decision (Approach B), 2026-12-08 |
 
 ## 5. Verification results
 
@@ -489,12 +490,26 @@ fixed without changing behaviour. Container input: tar of the 54 non-ignored fil
 
 mypy strict found two typing gaps (shape text frames, `iter_rows` keyword arguments); fixed without
 behaviour change. Container input: tar of the 59 non-ignored files plus `git init`.
+Before the commit, a review moved the `SPEAKER_NOTES` comment onto its own line (formatter had
+wrapped the value in parentheses); `scripts.check` re-run: 363 passed, 10 skipped, all 4 PASS.
+
+### Task 08 post-merge verification
+
+| Check | Result |
+|:--|:--|
+| Pre-merge | feature tree clean; `git fetch` exit 0; `main` equal to `origin/main` at `15f523f` and an ancestor of `ba14bd8`; exactly the 17 committed files differ |
+| Post-merge local (`main` at `b864995`, Windows, uv 0.11.4) | `uv lock --check` exit 0; `uv sync --locked` exit 0; `scripts.check` exit 0, all 4 PASS, **363 passed, 10 skipped**; `python -m scripts.inventory` exit 0; all tracked `app`/`tests` files `i/lf w/lf`; reference clean at `799585d` |
+| Push | `15f523f..b864995 main -> main`; `main` equal to `origin/main` |
+| GitHub Actions, `main` | Run [47999661009](https://github.com/Manoj10041996/policypilot-project/actions/runs/47999661009) for `b864995` (push): **success**; job 17 s; **352 passed, 21 skipped** (corpus integration tests: no reference clone in CI); all 4 checks PASS |
 
 ## 6. Pending work
 
 | Item | When |
 |:--|:--|
 | CI access to reference data: clone upstream at `799585d` with `-c core.autocrlf=false`, or keep data-dependent tests out of default CI | Foundation |
+| Task 09 — PDF and DOCX parsers (next; plan pending approval) | Parsing/catalog |
+| Task 10 — not yet specified | — |
+| Task 11 — normalize canonical text and fingerprint content (planned; deferred by D50 until Task 09 is done) | Parsing/catalog |
 | `.claude/settings.json`, `.claude/hooks/check_command.py`, `.claude/rules/evaluation.md`, `.claude/rules/frontend.md` (`ingestion.md` supplied 2026-12-07) | When supplied by the user |
 
 ## 7. Unresolved issues and risks
