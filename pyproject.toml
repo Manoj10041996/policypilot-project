@@ -6,9 +6,11 @@ requires-python = ">=3.13"
 dependencies = [
     "beautifulsoup4==4.15.0",
     "fastapi>=0.165.1",
+    "openpyxl==3.1.5",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
     "python-dotenv>=1.2.4",
+    "python-pptx==1.0.2",
     "uvicorn>=0.55.0",
 ]
 
@@ -19,6 +21,7 @@ dev = [
     "pytest>=9.2.0",
     "pyyaml>=6.0.4",
     "ruff>=0.17.6",
+    "types-openpyxl==3.1.5.20261204",
 ]
 
 [build-system]

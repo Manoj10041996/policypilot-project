@@ -8,6 +8,7 @@ from app.ingestion.inventory import SourceFormat
 from app.ingestion.models import BlockKind, SourceLocator, TableCell, TextBlock
 
 BLOCK_SEPARATOR = "\n"  # between blocks when a parser builds canonical_text from extracted blocks
+CELL_SEPARATOR = " | "  # between cell texts in the text of a table row
 
 
 class DocumentParseError(Exception):
@@ -40,6 +41,9 @@ class PendingBlock:
     row_index: int | None = None
     list_depth: int | None = None
     list_ordinal: int | None = None
+    sheet: str | None = None
+    cell_range: str | None = None
+    slide: int | None = None
 
 
 def sha256_hex(data: bytes) -> str:
@@ -69,6 +73,9 @@ def assemble(pending: Sequence[PendingBlock]) -> tuple[str, tuple[TextBlock, ...
                     section_path=item.section_path,
                     table_index=item.table_index,
                     row_index=item.row_index,
+                    sheet=item.sheet,
+                    cell_range=item.cell_range,
+                    slide=item.slide,
                 ),
                 heading_level=item.heading_level,
                 cells=item.cells,
