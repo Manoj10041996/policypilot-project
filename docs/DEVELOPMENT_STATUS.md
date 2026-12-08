@@ -1,6 +1,6 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-07 (Task 06 — source inventory, completed and merged into `main`; Windows 230 passed + 10 documented skips; GitHub Actions 234 passed + 6 skipped on `main`).
+Last verified: 2026-12-08 (Task 07 — HTML and email parsers, completed and merged into `main`; Windows 305 passed + 10 documented skips; GitHub Actions 302 passed + 13 skipped on `main`).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -18,8 +18,8 @@ health endpoint, read-only source inventory). No parsing, indexing, retrieval or
 | Item | Value | How verified |
 |:--|:--|:--|
 | Implementation repository | `C:\policypilot-project` | `git status --short --branch` |
-| `main` | Task 06 merge `d799ecf` plus this documentation commit; equal to `origin/main` after push | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
-| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31). `feat/source-inventory` at `e99a187`, merged; kept local only | `git branch -vv`, `git ls-remote --heads origin` |
+| `main` | Task 07 merge `2ef19c0` plus this documentation commit; equal to `origin/main` after push | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
+| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31). `feat/source-inventory` at `e99a187`, merged; kept local only. `feat/html-email-parsers` at `3fec024`, merged; kept local only | `git branch -vv`, `git ls-remote --heads origin` |
 | GitHub Actions | enabled; all actions allowed; default workflow token read-only | `gh api repos/…/actions/permissions`, `…/actions/permissions/workflow` |
 | Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` (public; owner has admin rights; `main` unprotected) | `gh repo view`, `gh api …/branches/main` |
 | Reference repository | `p1-policypilot/` — read-only, ignored by the implementation repo | `git check-ignore -v p1-policypilot` |
@@ -213,7 +213,7 @@ clean status at `799585d`, all 628 files identical to the commit, MANIFEST 218/2
 364 corpus files, 365 registry rows, `scripts.inventory` exit 0, `scripts.check` all PASS, and the
 implementation files and Task 07 dependency change unchanged. The backup is kept at the user's request.
 
-### Task 07 — HTML and email parsers (feature commit on `feat/html-email-parsers`; not merged)
+### Task 07 — HTML and email parsers (completed; local `--no-ff` merge `2ef19c0`)
 
 1. Added `beautifulsoup4==4.15.0` (runtime, user-approved; pulls `soupsieve` 4.1.4; ships type hints)
    with `uv add`. HTML uses BeautifulSoup's standard-library `html.parser` backend; email uses only
@@ -434,6 +434,16 @@ First full run found formatting, 3 lint findings (line length, an f-string witho
 nested `if`) and one mypy error (`NavigableString`/`Tag` must be imported from `bs4.element`); all were
 fixed without changing behaviour. Container input: tar of the 54 non-ignored files plus `git init`.
 
+### Task 07 post-merge verification
+
+| Check | Result |
+|:--|:--|
+| Pre-merge | `git fetch` exit 0; `main` equal to `origin/main` at `e34ba83` and an ancestor of the feature branch; feature tree clean; exactly the 15 committed files differ |
+| Post-merge local (`main` at `2ef19c0`, Windows, uv 0.11.4) | `uv lock --check` exit 0; `uv sync --locked` exit 0; `scripts.check` exit 0, all 4 PASS, **305 passed, 10 skipped**; `python -m scripts.inventory` exit 0; reference clean at `799585d` |
+| Push | `e34ba83..2ef19c0 main -> main`; `main` equal to `origin/main` |
+| GitHub Actions, `main` | Run [47995728627](https://github.com/Manoj10041996/policypilot-project/actions/runs/47995728627) for `2ef19c0` (push): **success**; job 18 s; **302 passed, 13 skipped** (corpus integration tests: no reference clone in CI); all 4 checks PASS |
+| GitHub Pages | The same push triggered `pages-build-deployment` (run 47995727214, success): Pages is enabled with source `main:/docs` and publishes it at a public URL (see risk 22) |
+
 ## 6. Pending work
 
 | Item | When |
@@ -496,6 +506,10 @@ fixed without changing behaviour. Container input: tar of the 54 non-ignored fil
     reconciliation must decide which applies.
 21. Reference-clone integrity depends on nothing moving it (see the 2026-12-07 incident). Consider a
     read-only ACL or keeping the clone outside the workspace; not done (needs a user decision).
+22. GitHub Pages (pre-existing repository setting, not changed by this workflow) publishes `main:/docs`
+    — this status file and the architecture diagram — at `https://manoj10041996.github.io/policypilot-project/`.
+    The repository is already public, so nothing new is exposed; keep secrets and PII out of `docs/`.
+    Disabling Pages is a user decision.
 
 ## 8. Missing implementation components
 
