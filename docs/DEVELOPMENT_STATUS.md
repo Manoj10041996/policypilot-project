@@ -1,6 +1,6 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-08 (Task 09B — OCR on `feat/ocr-scanned-pdfs`: implementation complete, accuracy acceptance failed, accepted as restricted capability (D57); `scripts.check` all 4 PASS on Windows, 663 passed, 10 skipped (9 API tests per D30, 1 symlink test without privilege), 2 `ocr` deselected; `pytest -m ocr` 2 passed against the Docker image. Task 09A pushed at `780bf66`, CI run 48045481588 success).
+Last verified: 2026-12-08 (Task 09B — OCR, restricted capability (D57): commit `cca81a6`, `--no-ff` merge `6f1d084` on `main`, pushed; CI run 48135867258 success (636 passed, 37 skipped); post-merge Windows `scripts.check` all 4 PASS, 663 passed, 10 skipped (9 API tests per D30, 1 symlink test), 2 `ocr` deselected; `pytest -m ocr` 2 passed. Accuracy acceptance failed and stays failed).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -10,10 +10,10 @@ fictional Harborline Bank disputes team. Requirements come from the upstream bri
 (`p1-policypilot/PROBLEM_STATEMENT.md`, `p1-policypilot/docs/*.md`); working rules are in
 `CLAUDE.md`; the approved architecture is `docs/policy-pilot-final.drawio.html`.
 
-Completed so far: Tasks 01–09A (repository preparation, bootstrap, quality checks, CI, contracts and
-health endpoint, read-only source inventory, parsers for every supplied format), pushed to `main`.
-Task 09B (OCR of the 7 scanned PDFs) is implemented on `feat/ocr-scanned-pdfs` as a restricted
-capability: its accuracy targets failed (D57). No normalization, catalog, indexing, retrieval or
+Completed so far: Tasks 01–09B (repository preparation, bootstrap, quality checks, CI, contracts and
+health endpoint, read-only source inventory, parsers for every supplied format, OCR of the 7
+scanned PDFs), pushed to `main`. Task 09B is a restricted capability: its implementation is
+complete but its accuracy targets failed (D57). No normalization, catalog, indexing, retrieval or
 answering exists yet.
 
 ## 2. Workspace
@@ -21,8 +21,8 @@ answering exists yet.
 | Item | Value | How verified |
 |:--|:--|:--|
 | Implementation repository | `C:\policypilot-project` | `git status --short --branch` |
-| `main` | `780bf66` (Task 09A merge `a5017eb` plus its documentation commit), equal to `origin/main`; pushed, CI run 48045481588 success | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
-| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31). `feat/source-inventory` at `e99a187`, merged; kept local only. `feat/html-email-parsers` at `3fec024`, merged; kept local only. `feat/xlsx-pptx-parsers` at `ba14bd8`, merged; kept local only. `feat/pdf-docx-parsers` at `cff5b6a`, merged; kept local only. `feat/ocr-scanned-pdfs` (Task 09B) from `780bf66`; not merged, local only | `git branch -vv`, `git ls-remote --heads origin` |
+| `main` | Task 09B merge `6f1d084` (plus this documentation commit), equal to `origin/main`; pushed, CI run 48135867258 success | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
+| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31). `feat/source-inventory` at `e99a187`, merged; kept local only. `feat/html-email-parsers` at `3fec024`, merged; kept local only. `feat/xlsx-pptx-parsers` at `ba14bd8`, merged; kept local only. `feat/pdf-docx-parsers` at `cff5b6a`, merged; kept local only. `feat/ocr-scanned-pdfs` at `cca81a6`, merged; kept local only | `git branch -vv`, `git ls-remote --heads origin` |
 | GitHub Actions | enabled; all actions allowed; default workflow token read-only | `gh api repos/…/actions/permissions`, `…/actions/permissions/workflow` |
 | Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` (public; owner has admin rights; `main` unprotected) | `gh repo view`, `gh api …/branches/main` |
 | Reference repository | `p1-policypilot/` — read-only, ignored by the implementation repo | `git check-ignore -v p1-policypilot` |
@@ -304,7 +304,7 @@ Task 09 is split by user decision: 09A parses PDFs with a text layer and DOCX fi
    with 2,536 continuous numbers, 7,756 table rows with 895 header rows; header and footer text
    with its part). Parsing time on Windows: about 35 s for the PDFs and 12 s for the DOCX files.
 
-### Task 09B — OCR for the 7 scanned PDFs (implementation complete; accuracy acceptance FAILED; committed on `feat/ocr-scanned-pdfs`, not merged)
+### Task 09B — OCR for the 7 scanned PDFs (implementation complete; accuracy acceptance FAILED; commit `cca81a6`, `--no-ff` merge `6f1d084`; pushed, CI run 48135867258 success)
 
 Full plan, decisions, acceptance criteria, progress, frozen results and limitations:
 `docs/TASK_09B_OCR.md`. Accepted by the user (2026-12-08) as a **restricted-capability
@@ -628,15 +628,28 @@ integration tests.
 | References | 29, all `pending_user_review` |
 | Reference clone | clean at `799585d`, `core.autocrlf=false` |
 
+### Task 09B post-merge verification
+
+| Check | Result |
+|:--|:--|
+| Pre-commit review | 44 staged files (+6,780 / −26): `app/ingestion/ocr/` (10 modules), `pdf_ocr_parser.py`, `scripts/ocr_scans.py`, `scripts/ocr_accuracy.py`, `docker/ocr/Dockerfile`, `compose.yaml`, `.dockerignore`, tests, `CLAUDE.md`, `README.md`, this file, `docs/TASK_09B_OCR.md`, `pyproject.toml` (marker only), `.env.example` (two directory settings). Nothing from `artifacts/` or `p1-policypilot/`; no JSON, images, PDFs, transcripts, references, reports or secrets (pattern scan clean); `uv.lock` unchanged; no binaries; LF in index and worktree; `git diff --check` clean |
+| Commit | `cca81a6` `feat: add restricted OCR ingestion for scanned PDFs` on `feat/ocr-scanned-pdfs` |
+| Pre-merge | `git fetch` exit 0; `main` equal to `origin/main` at `780bf66` and an ancestor of `cca81a6`; feature tree clean |
+| Merge | `git merge --no-ff` → `6f1d084`; 44 files, +6,780 / −26; tree identical to `cca81a6` |
+| Post-merge local (`main` at `6f1d084`, Windows, uv 0.11.4) | `uv lock --check` exit 0; `uv sync --locked` exit 0 (editable package reinstalled, `.venv` not recreated); `scripts.check` exit 0, all 4 PASS, **663 passed, 10 skipped, 2 deselected**, 1 warning (third-party FastAPI/OpenTelemetry deprecation); `pytest -m ocr` **2 passed**; `python -m scripts.inventory` `"ok": true`; OCR freeze record unchanged |
+| Push | `780bf66..6f1d084` to `origin/main` |
+| GitHub Actions, `main` | Run [48135867258](https://github.com/Manoj10041996/policypilot-project/actions/runs/48135867258) for `6f1d084` (push): **success**; job "Offline quality checks" 22 s; `collected 675 items / 2 deselected / 673 selected`; **636 passed, 37 skipped** (the 33 corpus integration tests as at Task 09A plus the 4 OCR corpus tests: no reference corpus or transcripts in CI); all 4 checks passed |
+| Reference clone | clean at `799585d`, `core.autocrlf=false` |
+| Remaining limitations | Section 7, item 28; `docs/TASK_09B_OCR.md` §10–§11 (accuracy targets failed; OCR text `recognized_only`; 29 references unreviewed) |
+
 ## 6. Pending work
 
 | Item | When |
 |:--|:--|
 | CI access to reference data: clone upstream at `799585d` with `-c core.autocrlf=false`, or keep data-dependent tests out of default CI | Foundation |
-| Task 09B — commit on `feat/ocr-scanned-pdfs`, merge, push (implementation complete; accuracy acceptance failed; restricted capability per D57) | On user approval |
 | User review of the 29 OCR reference transcriptions (`artifacts/ocr_reference/pages/`); only reviewed references can make OCR spans `source_verified` | User |
 | Task 10 — not yet specified | — |
-| Task 11 — normalize canonical text and fingerprint content (planned; deferred by D50 until Task 09 is done, then revisited for the whole corpus) | Parsing/catalog |
+| Task 11 — normalize canonical text and fingerprint content (Task 09 done; plan to be revisited for the whole corpus, including OCR eligibility per D57, and approved before implementation) | Parsing/catalog — awaiting plan approval |
 | `.claude/settings.json`, `.claude/hooks/check_command.py`, `.claude/rules/evaluation.md`, `.claude/rules/frontend.md` (`ingestion.md` supplied 2026-12-07) | When supplied by the user |
 
 ## 7. Unresolved issues and risks

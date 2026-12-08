@@ -95,8 +95,8 @@ viewing OCR output for those pages, and are marked `pending_user_review`.
   downstream rules; OCR tuning stopped. A truncated `tests/integration/test_parse_corpus_html_eml.py`
   (changed outside the session) was backed up to `artifacts/backups/` and restored. Full gate:
   663 passed, 10 skipped (9 Windows API tests per D30, 1 symlink test), 2 `ocr` deselected;
-  `pytest -m ocr` 2 passed. Committed on `feat/ocr-scanned-pdfs` with user approval (not merged
-  or pushed).
+  `pytest -m ocr` 2 passed. Committed as `cca81a6`, merged into `main`
+  with `--no-ff` as `6f1d084`, pushed; CI run 48135867258 success (636 passed, 37 skipped).
 
 ## 7. Status of the corrections (2026-12-08)
 
