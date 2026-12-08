@@ -5,10 +5,11 @@ fictional Harborline Bank with cited, date-aware answers. Learning project; not 
 
 **Status:** foundation plus a read-only source inventory and HTML, email, XLSX, PPTX, PDF (text
 layer) and DOCX parsers (a library module; no command yet): offline quality checks, CI, validated
-settings, request/answer contracts, a health endpoint and a corpus inventory command. OCR for
-scanned PDFs, indexing, question
-answering, change releases and evaluation are not implemented yet, so there is no ingest or ask
-command. Progress, decisions and
+settings, request/answer contracts, a health endpoint and a corpus inventory command. OCR of the 7
+scanned PDFs runs in a pinned Docker image and is a **restricted capability**: its accuracy
+targets failed, so OCR text only helps locate evidence and is never quoted or trusted on its own
+(decision D57). Indexing, question answering, change releases and evaluation are not implemented
+yet, so there is no ingest or ask command. Progress, decisions and
 open issues: [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md).
 Architecture: [`docs/policy-pilot-final.drawio.html`](docs/policy-pilot-final.drawio.html).
 
@@ -19,6 +20,7 @@ Architecture: [`docs/policy-pilot-final.drawio.html`](docs/policy-pilot-final.dr
 | Git | any recent | |
 | uv | ≥ 0.11.4 | Enforced by `required-version` in `pyproject.toml`; check with `uv --version` |
 | Python | 3.13.12 | Pinned in `.python-version`; uv selects it, or downloads it if missing |
+| Docker with Compose | verified with Docker 29.7.2 | Only for OCR of the scanned PDFs and the `ocr`-marked tests |
 
 ## Setup
 
@@ -58,7 +60,7 @@ uv run --locked python -m scripts.check
 ```
 
 Runs, in order and always all four: `ruff format --check .`, `ruff check .`, `mypy app scripts`
-(strict) and `pytest -m "not live"`. It prints a PASS/FAIL summary and exits 0 only if every check
+(strict) and `pytest -m "not live and not ocr"`. It prints a PASS/FAIL summary and exits 0 only if every check
 passes, otherwise 1. Everything runs offline: tests not marked `live` cannot open network
 connections (see `tests/conftest.py` for the guard and its limits). The API integration tests are
 skipped on Windows (the guard blocks the loopback connection asyncio needs there) and run on Linux,
@@ -94,6 +96,25 @@ resolved. It writes nothing. Exit code 0 means every file is structurally valid 
 At reference commit `799585d` the command exits 0. It reports 364 files (5 systems, 6 formats,
 all structurally valid) and 365 registry rows, with no unregistered files and no missing paths. One
 registry path has two rows, and two pairs of files have identical content.
+
+## OCR of the scanned PDFs (restricted capability)
+
+```powershell
+docker compose build ocr                                 # pinned image policypilot-ocr:1
+docker compose run --rm ocr                              # transcripts into artifacts/ocr
+uv run --locked python -m scripts.ocr_accuracy --role development
+uv run --locked pytest -m ocr                            # container tests (needs Docker)
+```
+
+The container (Tesseract 5.5.0, tessdata_best `eng`, no network, read-only code and corpus)
+writes one fingerprinted transcript per scanned PDF to `artifacts/ocr/`, under a writer lock, and
+publishes `generation.json` only after a complete run; readers refuse unfinished or mismatched
+generations. The `pdf-ocr` parser builds documents from those transcripts. Every OCR block is
+`recognized_only` unless it matches a user-reviewed reference transcription of the same page
+image. `scripts.ocr_accuracy` compares transcripts with the reference transcriptions in
+`artifacts/ocr_reference/` and writes a report there; the targets are fixed in code and the
+current results fail several of them (see `docs/TASK_09B_OCR.md`). Transcripts, references,
+page images and reports stay under the Git-ignored `artifacts/`.
 
 ## API (health check only)
 

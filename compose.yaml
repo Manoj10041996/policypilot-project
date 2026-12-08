@@ -1,0 +1,23 @@
+# PolicyPilot services. Only the OCR runtime exists so far (Task 09B); it runs on demand:
+#   docker compose build ocr
+#   docker compose run --rm ocr            # recognise the scanned PDFs into artifacts/ocr
+#   docker compose run --rm ocr --help
+services:
+  ocr:
+    build:
+      context: .
+      dockerfile: docker/ocr/Dockerfile
+    image: policypilot-ocr:1
+    profiles: ["ocr"]
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - ./app:/opt/project/app:ro
+      - ./scripts:/opt/project/scripts:ro
+      - ./p1-policypilot:/reference:ro
+      - ./artifacts/ocr:/output
+    environment:
+      POLICYPILOT_REFERENCE_ROOT: /reference
+      POLICYPILOT_OCR_TRANSCRIPT_DIR: /output

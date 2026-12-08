@@ -19,4 +19,18 @@ def test_check_command_starts_offline() -> None:
 
     assert result.returncode == 0, result.stderr
     assert "ruff format --check ." in result.stdout
-    assert "pytest -m not live" in result.stdout
+    assert "pytest -m not live and not ocr" in result.stdout
+
+
+def test_ocr_scans_command_starts_and_prints_help() -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "scripts.ocr_scans", "--help"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "OCR container" in result.stdout
