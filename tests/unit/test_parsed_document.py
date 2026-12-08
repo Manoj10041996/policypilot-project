@@ -15,6 +15,7 @@ from app.ingestion.models import (
     TableCell,
     TextBlock,
 )
+from app.ingestion.parsers.base import PendingBlock, assemble
 
 TEXT = "Purpose\nUse this page."
 SHA = hashlib.sha256(b"synthetic").hexdigest()
@@ -149,7 +150,8 @@ def test_table_row_keeps_header_to_cell_pairs() -> None:
 
 def test_reserved_locator_fields_default_to_none() -> None:
     locator = SourceLocator(block_index=0)
-    assert (locator.page, locator.sheet, locator.cell_range, locator.slide) == (None,) * 4
+    assert (locator.page, locator.page_end, locator.sheet) == (None,) * 3
+    assert (locator.cell_range, locator.slide) == (None,) * 2
     assert locator.section_path == ()
     assert (locator.table_index, locator.row_index, locator.message_index) == (None,) * 3
 
@@ -203,6 +205,41 @@ def test_speaker_notes_block_with_slide_locator() -> None:
     assert notes.locator.slide == 2
     with pytest.raises(ValidationError):
         SourceLocator(block_index=0, slide=0)  # slides are numbered from 1
+
+
+def test_pdf_page_range_locator() -> None:
+    spanning = SourceLocator(block_index=0, page=3, page_end=4)  # a paragraph crossing a page break
+    assert (spanning.page, spanning.page_end) == (3, 4)
+    assert SourceLocator(block_index=0, page=3).page_end is None  # a block on one page
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"page_end": 2}, "page_end requires page"),
+        ({"page": 2, "page_end": 2}, "page_end must be after page"),
+        ({"page": 3, "page_end": 2}, "page_end must be after page"),
+        ({"page": 0}, "greater than or equal to 1"),
+    ],
+)
+def test_page_range_is_validated(fields: dict[str, object], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        SourceLocator.model_validate({"block_index": 0, **fields})
+
+
+def test_header_field_provenance() -> None:
+    plain = HeaderField(name="dc:title", value="Policy")
+    assert (plain.pages, plain.part) == ((), None)
+    footer = HeaderField(name="page_footer", value="POL-001 v3 · Uncontrolled", pages=(1, 2, 5))
+    assert footer.pages == (1, 2, 5)  # the PDF pages on which this exact text is printed
+    header = HeaderField(name="page_header", value="Harborline Bank", part="word/header1.xml")
+    assert header.part == "word/header1.xml"  # the DOCX package part that holds it
+
+
+@pytest.mark.parametrize("pages", [(2, 1), (1, 1), (0,)])
+def test_header_field_pages_are_increasing_page_numbers(pages: tuple[int, ...]) -> None:
+    with pytest.raises(ValidationError):
+        HeaderField(name="page_header", value="x", pages=pages)
 
 
 def test_models_are_frozen() -> None:
@@ -270,3 +307,20 @@ def test_message_index_must_match_position() -> None:
 def test_block_message_index_requires_messages() -> None:
     with pytest.raises(ValidationError, match="message"):
         document((body_block(0, 9, 15, 0),), canonical_text=EMAIL_TEXT)
+
+
+# --- Assembly of parser output --------------------------------------------------------------------
+
+
+def test_assemble_carries_page_ranges_into_locators() -> None:
+    text, blocks = assemble(
+        [
+            PendingBlock(BlockKind.HEADING, "Scope", heading_level=1, page=1),
+            PendingBlock(
+                BlockKind.PARAGRAPH, "Across a break.", section_path=("Scope",), page=1, page_end=2
+            ),
+        ]
+    )
+    assert text == "Scope\nAcross a break."
+    assert [(b.locator.page, b.locator.page_end) for b in blocks] == [(1, None), (1, 2)]
+    assert [(b.char_start, b.char_end) for b in blocks] == [(0, 5), (6, 21)]

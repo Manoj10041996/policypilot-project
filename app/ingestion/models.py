@@ -1,5 +1,4 @@
-"""Parsed-document contract shared by every format parser (HTML, email, XLSX and PPTX now; PDF and
-DOCX later).
+"""Parsed-document contract shared by every format parser (HTML, email, XLSX, PPTX, PDF and DOCX).
 
 A parser turns the raw bytes of one file into a ``ParsedDocument``: one exact ``canonical_text``
 plus an ordered list of ``TextBlock`` objects that point into it. Offsets are Python string indices
@@ -10,8 +9,10 @@ stored text verbatim.
 ``SourceLocator`` says where a block came from inside the file. It is deterministic (the same bytes
 give the same locators) and deliberately holds no file path, document ID or version: those come
 from the inventory and from metadata reconciliation. ``sheet`` and ``cell_range`` (XLSX) and
-``slide`` (PPTX) are set by those parsers; ``page`` is reserved for PDF. Each XLSX ``TableCell``
-also carries its own cell coordinate in ``ref``.
+``slide`` (PPTX) are set by those parsers; ``page`` and ``page_end`` (PDF) give the page of a block
+and, when it crosses a page break, its last page. Each XLSX ``TableCell`` also carries its own cell
+coordinate in ``ref``. Page furniture (running headers and footers) is kept out of the body text and
+stored as ``HeaderField`` entries that record where it was printed: PDF ``pages`` or DOCX ``part``.
 
 Nothing here is normalised for retrieval; that is a later, separate step.
 """
@@ -50,7 +51,8 @@ class SourceLocator(_Frozen):
     table_index: NonNegative | None = None  # tables numbered in document order
     row_index: NonNegative | None = None  # rows numbered within their table
     message_index: NonNegative | None = None  # email message, 0 = first in the file
-    page: Positive | None = None  # reserved: PDF
+    page: Positive | None = None  # PDF page of the block's first character, 1 = first page
+    page_end: Positive | None = None  # PDF page of its last character, only when after ``page``
     sheet: str | None = None  # XLSX worksheet name, as written
     cell_range: CellRange | None = None  # XLSX cells of the block within ``sheet``
     slide: Positive | None = None  # PPTX slide number in presentation order, 1 = first
@@ -59,6 +61,11 @@ class SourceLocator(_Frozen):
     def _check_sheet(self) -> Self:
         if self.cell_range is not None and self.sheet is None:
             raise ValueError("cell_range requires sheet")
+        if self.page_end is not None:
+            if self.page is None:
+                raise ValueError("page_end requires page")
+            if self.page_end <= self.page:
+                raise ValueError("page_end must be after page")
         return self
 
 
@@ -105,6 +112,18 @@ class TextBlock(_Frozen):
 class HeaderField(_Frozen):
     name: Annotated[str, Field(min_length=1)]
     value: str  # as written (unfolded, surrounding whitespace removed); never parsed
+    pages: tuple[
+        Positive, ...
+    ] = ()  # PDF page furniture: pages on which this exact text is printed
+    part: str | None = None  # DOCX header/footer: the package part that holds it
+
+    @model_validator(mode="after")
+    def _check_pages(self) -> Self:
+        if any(
+            later <= earlier for earlier, later in zip(self.pages, self.pages[1:], strict=False)
+        ):
+            raise ValueError("pages must be strictly increasing")
+        return self
 
 
 class EmailMessage(_Frozen):
@@ -143,8 +162,9 @@ class ParsedDocument(_Frozen):
     title: str | None
     canonical_text: str
     blocks: Annotated[tuple[TextBlock, ...], Field(min_length=1)]
-    # Document-level fields as written, in order: email envelope headers, or OOXML core properties
-    # (e.g. "dcterms:created"). Never parsed or trusted as policy dates.
+    # Document-level fields as written, in order: email envelope headers, OOXML core properties
+    # (e.g. "dcterms:created"), PDF document information ("pdf:Title"), and running page headers
+    # and footers ("page_header", "page_footer"). Never parsed or trusted as policy dates.
     headers: tuple[HeaderField, ...] = ()
     messages: tuple[EmailMessage, ...] = ()
     warnings: tuple[str, ...] = ()
