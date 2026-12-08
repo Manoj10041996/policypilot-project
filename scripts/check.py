@@ -27,7 +27,7 @@ CHECKS: tuple[Check, ...] = (
     Check("format", ("ruff", "format", "--check", ".")),
     Check("lint", ("ruff", "check", ".")),
     Check("types", ("mypy", "app", "scripts")),
-    Check("tests", ("pytest", "-m", "not live")),
+    Check("tests", ("pytest", "-m", "not live and not ocr")),
 )
 
 Runner = Callable[[Sequence[str]], int]

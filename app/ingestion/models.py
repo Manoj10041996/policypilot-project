@@ -14,11 +14,20 @@ and, when it crosses a page break, its last page. Each XLSX ``TableCell`` also c
 coordinate in ``ref``. Page furniture (running headers and footers) is kept out of the body text and
 stored as ``HeaderField`` entries that record where it was printed: PDF ``pages`` or DOCX ``part``.
 
+Text recognised by OCR (the scanned PDFs) uses the same contract, with three independent facts kept
+apart. Parse status is the parse outcome itself (a ``ParsedDocument`` or a ``DocumentParseError``).
+Accuracy status (``OcrDocumentInfo.accuracy_status``) says whether recognition accuracy was measured
+against reference transcriptions and whether it met the targets. Citation eligibility is per block:
+``source_text`` for text read from the file's own text layer, ``source_verified`` for OCR text that
+exactly matches a reviewed reference transcription, and ``recognized_only`` for all other OCR text,
+which may differ from the printed page and must not be quoted as exact. OCR confidence is kept as
+evidence (``OcrEvidence``) and never changes eligibility.
+
 Nothing here is normalised for retrieval; that is a later, separate step.
 """
 
 from enum import StrEnum
-from typing import Annotated, Self
+from typing import Annotated, Final, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -26,6 +35,9 @@ from app.ingestion.inventory import SourceFormat
 
 NonNegative = Annotated[int, Field(ge=0)]
 Positive = Annotated[int, Field(ge=1)]
+Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+Confidence = Annotated[float, Field(ge=0, le=100, allow_inf_nan=False)]  # OCR word confidence
+Points = Annotated[float, Field(allow_inf_nan=False)]  # PDF user-space units from the page top-left
 _COORDINATE = r"[A-Z]{1,3}[1-9][0-9]*"
 CellRef = Annotated[str, Field(pattern=rf"^{_COORDINATE}$")]  # one cell, e.g. "B4"
 CellRange = Annotated[str, Field(pattern=rf"^{_COORDINATE}(:{_COORDINATE})?$")]  # "B4" or "A4:C4"
@@ -69,6 +81,69 @@ class SourceLocator(_Frozen):
         return self
 
 
+class CitationEligibility(StrEnum):
+    SOURCE_TEXT = "source_text"  # read from the file's own text; quotable verbatim
+    SOURCE_VERIFIED = "source_verified"  # OCR text equal to a reviewed reference transcription
+    RECOGNIZED_ONLY = "recognized_only"  # OCR text not verified; may differ from the printed page
+
+
+QUOTABLE: Final = frozenset({CitationEligibility.SOURCE_TEXT, CitationEligibility.SOURCE_VERIFIED})
+
+
+class AccuracyStatus(StrEnum):
+    UNMEASURED = "unmeasured"
+    MEASURED_PASSED = "measured_passed"  # every pre-registered accuracy target was met
+    MEASURED_FAILED = "measured_failed"  # at least one target was missed
+
+
+class BoundingBox(_Frozen):
+    """A rectangle on one PDF page in points, origin at the page's top-left corner."""
+
+    page: Positive
+    x0: Points
+    top: Points
+    x1: Points
+    bottom: Points
+
+    @model_validator(mode="after")
+    def _check_order(self) -> Self:
+        if self.x0 > self.x1 or self.top > self.bottom:
+            raise ValueError("a bounding box needs x0 <= x1 and top <= bottom")
+        return self
+
+
+class OcrEvidence(_Frozen):
+    """Where an OCR block was printed and how confident the engine was. Never proof of exactness."""
+
+    boxes: Annotated[tuple[BoundingBox, ...], Field(min_length=1)]  # one per page the block covers
+    word_count: Positive
+    confidence_min: Confidence
+    confidence_mean: Confidence
+
+    @model_validator(mode="after")
+    def _check_confidence(self) -> Self:
+        if self.confidence_min > self.confidence_mean:
+            raise ValueError("confidence_min must not exceed confidence_mean")
+        return self
+
+
+class OcrDocumentInfo(_Frozen):
+    """How a scanned document's text was recognised, and whether its accuracy was measured."""
+
+    transcript_fingerprint: Sha256  # identifies the OCR input, settings, model and runtime
+    engine: Annotated[str, Field(min_length=1)]
+    model_sha256: Sha256
+    accuracy_status: AccuracyStatus = AccuracyStatus.UNMEASURED
+    accuracy_report_sha256: Sha256 | None = None  # the report that measured it, when measured
+
+    @model_validator(mode="after")
+    def _check_report(self) -> Self:
+        measured = self.accuracy_status is not AccuracyStatus.UNMEASURED
+        if measured != (self.accuracy_report_sha256 is not None):
+            raise ValueError("accuracy_report_sha256 is required when, and only when, measured")
+        return self
+
+
 class TableCell(_Frozen):
     header: str | None  # text of the column header cell; None for header rows or unmatched columns
     text: str  # may be empty
@@ -86,11 +161,15 @@ class TextBlock(_Frozen):
     is_header_row: bool = False
     list_depth: Positive | None = None  # 1 = top-level list
     list_ordinal: Positive | None = None  # item number in an ordered list; None for bullets
+    citation_eligibility: CitationEligibility = CitationEligibility.SOURCE_TEXT
+    ocr: OcrEvidence | None = None  # set for OCR text only
 
     @model_validator(mode="after")
     def _check_kind_fields(self) -> Self:
         if self.char_end - self.char_start != len(self.text):
             raise ValueError("char_end - char_start must equal the length of text")
+        if (self.citation_eligibility is CitationEligibility.SOURCE_TEXT) != (self.ocr is None):
+            raise ValueError("OCR evidence is required for OCR text and only allowed for it")
         is_heading = self.kind is BlockKind.HEADING
         is_row = self.kind is BlockKind.TABLE_ROW
         is_item = self.kind is BlockKind.LIST_ITEM
@@ -156,7 +235,7 @@ class EmailMessage(_Frozen):
 
 class ParsedDocument(_Frozen):
     source_format: SourceFormat
-    input_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]  # of the exact input bytes
+    input_sha256: Sha256  # of the exact input bytes
     parser: str
     parser_version: str
     title: str | None
@@ -168,9 +247,32 @@ class ParsedDocument(_Frozen):
     headers: tuple[HeaderField, ...] = ()
     messages: tuple[EmailMessage, ...] = ()
     warnings: tuple[str, ...] = ()
+    ocr: OcrDocumentInfo | None = None  # set when the text was recognised by OCR
+
+    def quotable_block(self, start: int, end: int) -> TextBlock | None:
+        """The block that wholly contains ``canonical_text[start:end]`` when that span may be
+        quoted verbatim as source evidence (``source_text`` or ``source_verified``), else None.
+
+        Empty, inverted or out-of-range spans, spans that cross a block boundary and spans of
+        ``recognized_only`` OCR text are never quotable.
+        """
+        if not 0 <= start < end <= len(self.canonical_text):
+            return None
+        for block in self.blocks:
+            if block.char_start <= start and end <= block.char_end:
+                return block if block.citation_eligibility in QUOTABLE else None
+        return None
 
     @model_validator(mode="after")
     def _check_offsets(self) -> Self:
+        ocr_blocks = {
+            b.citation_eligibility is not CitationEligibility.SOURCE_TEXT for b in self.blocks
+        }
+        if ocr_blocks != {self.ocr is not None}:
+            raise ValueError(
+                "OCR document information is required when blocks are OCR text and only then; "
+                "a document is either all OCR text or all source text"
+            )
         length = len(self.canonical_text)
         previous_end = 0
         for position, message in enumerate(self.messages):

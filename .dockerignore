@@ -1,0 +1,5 @@
+# Build contexts get only what images need: an allowlist.
+*
+!pyproject.toml
+!uv.lock
+!.python-version

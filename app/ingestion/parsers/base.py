@@ -5,7 +5,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from app.ingestion.inventory import SourceFormat
-from app.ingestion.models import BlockKind, SourceLocator, TableCell, TextBlock
+from app.ingestion.models import (
+    BlockKind,
+    CitationEligibility,
+    OcrEvidence,
+    SourceLocator,
+    TableCell,
+    TextBlock,
+)
 
 BLOCK_SEPARATOR = "\n"  # between blocks when a parser builds canonical_text from extracted blocks
 CELL_SEPARATOR = " | "  # between cell texts in the text of a table row
@@ -51,6 +58,8 @@ class PendingBlock:
     slide: int | None = None
     page: int | None = None
     page_end: int | None = None
+    citation_eligibility: CitationEligibility = CitationEligibility.SOURCE_TEXT
+    ocr: OcrEvidence | None = None
 
 
 def sha256_hex(data: bytes) -> str:
@@ -91,6 +100,8 @@ def assemble(pending: Sequence[PendingBlock]) -> tuple[str, tuple[TextBlock, ...
                 is_header_row=item.is_header_row,
                 list_depth=item.list_depth,
                 list_ordinal=item.list_ordinal,
+                citation_eligibility=item.citation_eligibility,
+                ocr=item.ocr,
             )
         )
     return "".join(pieces), tuple(blocks)

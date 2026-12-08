@@ -60,6 +60,14 @@ class Settings(BaseSettings):
     reference_root: Path = Field(
         Path("p1-policypilot"), validation_alias="POLICYPILOT_REFERENCE_ROOT"
     )
+    # OCR transcripts of the scanned PDFs (written by the OCR container) and the reference
+    # transcriptions used to measure OCR accuracy; both are ignored runtime state.
+    ocr_transcript_dir: Path = Field(
+        Path("artifacts/ocr"), validation_alias="POLICYPILOT_OCR_TRANSCRIPT_DIR"
+    )
+    ocr_reference_dir: Path = Field(
+        Path("artifacts/ocr_reference"), validation_alias="POLICYPILOT_OCR_REFERENCE_DIR"
+    )
 
     openai_api_key: SecretStr | None = Field(None, validation_alias="OPENAI_API_KEY")
     chat_model: Identifier | None = Field(None, validation_alias="POLICYPILOT_CHAT_MODEL")

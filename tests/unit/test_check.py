@@ -29,7 +29,7 @@ def test_checks_follow_contract_order_and_arguments() -> None:
         ("format", ("ruff", "format", "--check", ".")),
         ("lint", ("ruff", "check", ".")),
         ("types", ("mypy", "app", "scripts")),
-        ("tests", ("pytest", "-m", "not live")),
+        ("tests", ("pytest", "-m", "not live and not ocr")),
     ]
 
 

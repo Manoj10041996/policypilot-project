@@ -184,3 +184,64 @@ def build_pdf(
         xref,
     )
     return bytes(out)
+
+
+def build_scanned_pdf(
+    images: list[tuple[bytes, int, int]],
+    text_page: int | None = None,
+    extra_image_page: int | None = None,
+    image_filter: str = "DCTDecode",
+) -> bytes:
+    """A PDF like the corpus scans: each page is one JPEG drawn over the whole page.
+
+    ``images`` holds (JPEG bytes, width, height); the page size in points equals the image size.
+    ``text_page`` adds a line of text to that page and ``extra_image_page`` draws a second image
+    on it, to test rejection of pages that are not plain scans.
+    """
+    objects: list[bytes] = []
+
+    def reserve() -> int:
+        objects.append(b"")
+        return len(objects)
+
+    catalog, pages_obj, font = (reserve() for _ in range(3))
+    objects[font - 1] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+    page_ids = []
+    for index, (jpeg, width, height) in enumerate(images):
+        image = reserve()
+        objects[image - 1] = (
+            b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray "
+            b"/BitsPerComponent 8 /Filter /%s /Length %d >>\nstream\n%s\nendstream"
+            % (width, height, image_filter.encode(), len(jpeg), jpeg)
+        )
+        draw = b"q %d 0 0 %d 0 0 cm /Im1 Do Q" % (width, height)
+        if extra_image_page == index:
+            draw += b"\nq 10 0 0 10 0 0 cm /Im1 Do Q"
+        if text_page == index:
+            draw += b"\nBT /F1 10 Tf 20 20 Td (Hidden text) Tj ET"
+        content = reserve()
+        objects[content - 1] = b"<< /Length %d >>\nstream\n%s\nendstream" % (len(draw), draw)
+        page = reserve()
+        objects[page - 1] = (
+            b"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R "
+            b"/Resources << /Font << /F1 %d 0 R >> /XObject << /Im1 %d 0 R >> >> >>"
+            % (pages_obj, width, height, content, font, image)
+        )
+        page_ids.append(page)
+    kids = b" ".join(b"%d 0 R" % page_id for page_id in page_ids)
+    objects[pages_obj - 1] = b"<< /Type /Pages /Kids [%s] /Count %d >>" % (kids, len(page_ids))
+    objects[catalog - 1] = b"<< /Type /Catalog /Pages %d 0 R >>" % pages_obj
+    out = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    offsets = []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    out += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    out += b"trailer\n<< /Size %d /Root %d 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
+        len(objects) + 1,
+        catalog,
+        xref,
+    )
+    return bytes(out)

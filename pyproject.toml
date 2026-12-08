@@ -65,4 +65,5 @@ testpaths = ["tests"]
 addopts = ["--strict-markers", "--import-mode=importlib", "-p", "pytester"]
 markers = [
     "live: needs network access or paid external services; deselect with -m \"not live\"",
+    "ocr: needs Docker and the pinned OCR image policypilot-ocr:1; deselect with -m \"not ocr\"",
 ]
