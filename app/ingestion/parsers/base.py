@@ -20,6 +20,11 @@ class DocumentParseError(Exception):
         self.reason = reason
 
 
+def load_error(source_format: SourceFormat, error: Exception) -> DocumentParseError:
+    """A library could not open structurally valid input; name only the error type, not content."""
+    return DocumentParseError(source_format, f"could not be opened ({type(error).__name__})")
+
+
 class ParserNotAvailableError(DocumentParseError):
     """No parser exists for this format yet."""
 
@@ -44,6 +49,8 @@ class PendingBlock:
     sheet: str | None = None
     cell_range: str | None = None
     slide: int | None = None
+    page: int | None = None
+    page_end: int | None = None
 
 
 def sha256_hex(data: bytes) -> str:
@@ -76,6 +83,8 @@ def assemble(pending: Sequence[PendingBlock]) -> tuple[str, tuple[TextBlock, ...
                     sheet=item.sheet,
                     cell_range=item.cell_range,
                     slide=item.slide,
+                    page=item.page,
+                    page_end=item.page_end,
                 ),
                 heading_level=item.heading_level,
                 cells=item.cells,

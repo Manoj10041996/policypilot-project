@@ -1,4 +1,4 @@
-"""Shared steps for Office Open XML packages (XLSX, PPTX; later DOCX).
+"""Shared steps for Office Open XML packages (XLSX, PPTX and DOCX).
 
 Before a third-party library opens a package, the inventory's structural check runs on the same
 bytes, so non-ZIP, encrypted, damaged or oversized packages fail with a clear reason. Core document
@@ -15,7 +15,9 @@ from xml.etree import ElementTree
 
 from app.ingestion.inventory import SourceFormat, check_structure
 from app.ingestion.models import HeaderField
-from app.ingestion.parsers.base import DocumentParseError
+from app.ingestion.parsers.base import DocumentParseError, load_error
+
+__all__ = ["check_package", "core_properties", "load_error", "title_from"]
 
 PACKAGE_RELS: Final = "_rels/.rels"
 CORE_PROPERTIES_TYPE: Final = (
@@ -34,11 +36,6 @@ def check_package(source_format: SourceFormat, data: bytes) -> None:
     reason = check_structure(source_format, data)
     if reason is not None:
         raise DocumentParseError(source_format, reason)
-
-
-def load_error(source_format: SourceFormat, error: Exception) -> DocumentParseError:
-    """The library could not open a structurally valid package; name only the error type."""
-    return DocumentParseError(source_format, f"could not be opened ({type(error).__name__})")
 
 
 def _qualified(tag: str) -> str:

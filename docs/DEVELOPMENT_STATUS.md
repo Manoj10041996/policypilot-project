@@ -1,6 +1,6 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-08 (Task 08 — XLSX and PPTX parsers, completed and merged into `main`; Windows 363 passed + 10 documented skips; GitHub Actions 352 passed + 21 skipped on `main`).
+Last verified: 2026-12-08 (Task 09A — PDF and DOCX parsers, implemented and verified on `feat/pdf-docx-parsers`, not yet committed; Windows 428 passed + 10 documented skips; Linux container 405 passed + 33 skipped. `main` at `2cd3048`: GitHub Actions 352 passed + 21 skipped).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -18,7 +18,7 @@ health endpoint, read-only source inventory). No parsing, indexing, retrieval or
 | Item | Value | How verified |
 |:--|:--|:--|
 | Implementation repository | `C:\policypilot-project` | `git status --short --branch` |
-| `main` | Task 08 merge `b864995` plus this documentation commit; equal to `origin/main` after push | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
+| `main` | `2cd3048` (Task 08 documentation after merge `b864995`); equal to `origin/main` | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
 | Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31). `feat/source-inventory` at `e99a187`, merged; kept local only. `feat/html-email-parsers` at `3fec024`, merged; kept local only. `feat/xlsx-pptx-parsers` at `ba14bd8`, merged; kept local only | `git branch -vv`, `git ls-remote --heads origin` |
 | GitHub Actions | enabled; all actions allowed; default workflow token read-only | `gh api repos/…/actions/permissions`, `…/actions/permissions/workflow` |
 | Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` (public; owner has admin rights; `main` unprotected) | `gh repo view`, `gh api …/branches/main` |
@@ -254,6 +254,53 @@ implementation files and Task 07 dependency change unchanged. The backup is kept
    output (workbooks: `dc:creator` = `openpyxl`, 2026-11-23; decks: python-pptx template, "Steve
    Canny", 2013) and are stored raw, never used as dates.
 
+### Task 09A — PDF and DOCX parsers (implemented on `feat/pdf-docx-parsers`; not yet committed)
+
+Task 09 is split by user decision: 09A parses PDFs with a text layer and DOCX files; 09B (OCR for the
+7 image-only PDFs) needs a separate plan and approval.
+
+1. Survey (read-only, standard library; no PDF library installed for it): 66 corpus PDFs, 710 pages.
+   59 are tagged PDF 1.7 from LibreOffice Writer (627 pages: H1 59, H2 911, H3 1,015, H4 150;
+   4,101 list items; 228 tables with 2,070 rows, every first row bold; header/footer lines marked
+   `/Artifact` on every page; every glyph maps to Unicode). 7 are PDF 1.3 scans (83 pages, one
+   935×1210 grayscale JPEG per page, about 110 DPI on a Letter original): CT-2018-01, CT-2020-02,
+   IA-2021-07, CT-2023-03, CT-2025-02, IA-2025-02, QA-RPT-2025. DOCX: 159 corpus + 5 release
+   payloads; Heading1–4, ListBullet/ListNumber (one numbering instance, no restarts), 895 tables
+   with bold first rows, header and footer parts in every file; no tracked changes, comments, notes,
+   images, fields, merged or nested cells. No document exists as both PDF and DOCX.
+2. Added `pdfplumber==0.11.11` (MIT; pulls pdfminer.six 20260107, pypdfium2 5.15.2,
+   charset-normalizer, cryptography, cffi, pycparser) and `python-docx==1.2.0` (MIT) with `uv add`.
+   Both ship `py.typed`; mypy configuration unchanged. `CLAUDE.md` records the library decision.
+3. Tests first: `tests/unit/test_parse_pdf.py` (23, PDFs written byte by byte by the new test
+   helper `tests/unit/pdf_builder.py`), `test_parse_docx.py` (21), corpus test
+   `tests/integration/test_parse_corpus_pdf_docx.py` (12, expectations from a standard-library
+   PDF/DOCX reader), contract (+10) and dispatch tests. Red run: the parser modules missing
+   (collection errors); 8 contract/dispatch failures.
+4. Spikes before the code: pdfplumber's document-level structure tree credits every MCID to the
+   element's own page, but 437 marked-content references in the corpus point at another page
+   (paragraphs continuing after a page break), so the parser walks the tree itself through
+   pdfminer objects. Words are never joined with invented spaces: of 10,784 line breaks between
+   marked-content pieces of one element, 10,528 carry the space in the PDF itself; the 8 of the
+   other 256 that were inspected are real joins (`post-` + `implementation`, `S:` +
+   `\CPS\Disputes`, `Unauthoriz` + `ed` in narrow table cells), so inserting spaces would corrupt
+   them.
+5. Contract (backward-compatible): `SourceLocator.page_end` (only after `page`; validated),
+   `HeaderField.pages` (PDF pages, strictly increasing) and `HeaderField.part` (DOCX part) for
+   page-furniture provenance, `PendingBlock.page/page_end`. `load_error` moved to `base.py`
+   (re-exported by `ooxml.py`). New `pdf_parser.py` and `docx_parser.py`; both registered, so every
+   supplied format now has a parser.
+6. Defects found during the green phase were all in test code: a fixture compared python-docx row
+   objects by identity (never true), the PDF builder could not encode U+F0B7 in WinAnsi and wrote
+   tag names with unescaped spaces, and the corpus oracle cut nested `<< >>` dictionaries and used a
+   non-recursive release glob. No parser defect was found by the corpus run.
+7. Real corpus: 59 text PDFs parse with 0 warnings (2,135 headings, 3,905 paragraphs, 4,101 list
+   items: 3,153 bullets and 948 printed numbers, 2,070 table rows with 228 header rows, 99 blocks
+   crossing a page break; header/footer values with their pages; `pdf:` information fields); the 7
+   scans fail with `no text layer on any of N pages (images only); OCR required`. All 164 DOCX
+   files parse with 0 failures and 0 warnings (4,473 headings, 5,060 paragraphs, 10,423 list items
+   with 2,536 continuous numbers, 7,756 table rows with 895 header rows; header and footer text
+   with its part). Parsing time on Windows: about 35 s for the PDFs and 12 s for the DOCX files.
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -308,6 +355,12 @@ implementation files and Task 07 dependency change unchanged. The backup is kept
 | D48 | OOXML core properties are read from the package XML as written into `headers` (`dc:`, `dcterms:`, `cp:` names); empty ones omitted; `title` only from `dc:title`; never used as effective dates. The libraries' own property objects are not used because they fill defaults | User decision; no invented metadata |
 | D49 | OOXML parsers run the inventory structural check first; library load errors become `could not be opened (<ExceptionType>)`; partial extraction (merged cells, hidden content, comments, charts, drawings, pictures, error values, number formats, library notices) is reported in `warnings` | Explicit failure and partial-extraction reporting |
 | D50 | Task order: finish all document parsers (Task 09, PDF and DOCX) before normalization and fingerprinting (Task 11); the Task 11 plan was presented and deferred. Task numbers are kept as assigned (Task 10 not yet specified) | User decision (Approach B), 2026-12-08 |
+| D51 | PDF library: pdfplumber 0.11.11 (MIT) for text PDFs instead of PyMuPDF, because it exposes marked content (MCID and tag per character) so the PDFs' own tags give headings, lists, tables and page furniture; the structure tree is walked by the parser to resolve each reference's page | User decision (Task 09A) |
+| D52 | PDF text = characters of each element's marked content concatenated in tree order, exactly as encoded; no inserted spaces; block whitespace trimmed; H1–H6 headings, P paragraphs, L/LI items (label excluded, numeric label = `list_ordinal`), Table/TR/TD rows (cell paragraphs joined by `\n`); `page`/`page_end` from the pages whose text the block uses | Exact quotes; corpus evidence (item 4) |
+| D53 | Table header row (PDF and DOCX) = first row when all its non-empty cells are bold (or all TH, or a DOCX repeat-header row), as XLSX D44 | 228/228 PDF and 895/895 DOCX first rows bold |
+| D54 | Running headers/footers (PDF `/Artifact`, DOCX header/footer parts) stay out of body text and are kept as written in `headers` (`page_header`, `page_footer`, DOCX `first_page_*`/`even_page_*`) with `pages` (PDF) or `part` (DOCX); PDF `/Info` kept as `pdf:` fields, title from `pdf:Title`, never used as dates | User decision; provenance for metadata and quotations |
+| D55 | DOCX list numbers follow Word: a counter per abstract numbering definition and level, deeper levels reset, `startOverride` restarts; numbering continues across separate lists | Matches the printed numbers in the corpus PDFs (lists continue 1–2, 3–6, …) |
+| D56 | PDF without text on any page = `DocumentParseError` "... OCR required"; image-only pages inside a text PDF, text outside the structure tree, and untagged PDFs (fallback: paragraphs per page by line spacing) are reported in `warnings`. DOCX content that is not extracted (tracked changes, content controls, text boxes, notes, comments, images, merged or nested table cells) is reported in `warnings` | Explicit failure and partial-extraction reporting; OCR is Task 09B |
 
 ## 5. Verification results
 
@@ -502,14 +555,32 @@ wrapped the value in parentheses); `scripts.check` re-run: 363 passed, 10 skippe
 | Push | `15f523f..b864995 main -> main`; `main` equal to `origin/main` |
 | GitHub Actions, `main` | Run [47999661009](https://github.com/Manoj10041996/policypilot-project/actions/runs/47999661009) for `b864995` (push): **success**; job 17 s; **352 passed, 21 skipped** (corpus integration tests: no reference clone in CI); all 4 checks PASS |
 
+### Task 09A (local verification on `feat/pdf-docx-parsers`, before commit)
+
+| Check | Windows (`.venv`, uv 0.11.4) | Linux container |
+|:--|:--|:--|
+| Red run | 2 collection errors (parser modules missing); 8 contract/dispatch failures | n/a |
+| New and changed test files (99 tests) | 4 test-side failures on the first green runs (Task 09A item 6); all pass after fixes | corpus tests skipped |
+| Corpus test module | 12 passed in about 76 s | skipped (no reference corpus) |
+| `scripts.check` | exit 0; format, lint, types, tests PASS; **428 passed, 10 skipped** | exit 0; all 4 PASS; **405 passed, 33 skipped** |
+| `uv lock --check`, `uv sync --locked` | exit 0 | exit 0 |
+| `python -m scripts.inventory` | exit 0, `"ok": true` | n/a |
+| Reference clone | clean at `799585d`, `core.autocrlf=false`; the corpus test confirms PDF/DOCX size, mtime and SHA-256 unchanged | n/a |
+
+Container: the pinned `ghcr.io/astral-sh/uv` image (digest `5f31c076…`), fed a tar of the 65
+non-ignored files, then `git init`. The 10 Windows skips are the 9 API tests (asyncio
+`socketpair` blocked by the offline guard) and the symlink test; the 33 Linux skips are all corpus
+integration tests.
+
 ## 6. Pending work
 
 | Item | When |
 |:--|:--|
 | CI access to reference data: clone upstream at `799585d` with `-c core.autocrlf=false`, or keep data-dependent tests out of default CI | Foundation |
-| Task 09 — PDF and DOCX parsers (next; plan pending approval) | Parsing/catalog |
+| Task 09A — PDF and DOCX parsers (implemented; awaiting commit approval) | Parsing/catalog |
+| Task 09B — OCR for the 7 image-only PDFs (plan to be presented for separate approval: word confidence, metadata checked against the images, citation eligibility, scanned tables, licensing) | Parsing/catalog |
 | Task 10 — not yet specified | — |
-| Task 11 — normalize canonical text and fingerprint content (planned; deferred by D50 until Task 09 is done) | Parsing/catalog |
+| Task 11 — normalize canonical text and fingerprint content (planned; deferred by D50 until Task 09 is done, then revisited for the whole corpus) | Parsing/catalog |
 | `.claude/settings.json`, `.claude/hooks/check_command.py`, `.claude/rules/evaluation.md`, `.claude/rules/frontend.md` (`ingestion.md` supplied 2026-12-07) | When supplied by the user |
 
 ## 7. Unresolved issues and risks
@@ -578,6 +649,17 @@ wrapped the value in parentheses); `scripts.check` re-run: 363 passed, 10 skippe
     alt text are ignored. None of these occur in the supplied corpus.
 24. The bold-first-row header rule fits this corpus (13/13 data sheets bold, 13/13 About sheets not);
     other workbooks may mark headers differently and would then have no header mapping.
+25. PDF (Task 09A): the parser relies on structure tags for headings, lists and tables. Untagged
+    PDFs fall back to paragraphs per page split by line spacing (pdfplumber infers spaces there),
+    with a warning; none in the corpus, but the public `data/real/` PDFs are outside Task 09A and
+    untested. Bold detection uses the font name ("Bold"); TD `ColSpan`/`RowSpan` attributes are not
+    interpreted (rows of unequal width are reported). Header/footer placement uses the page's
+    vertical middle. Image-only pages need OCR (Task 09B).
+26. DOCX (Task 09A): only explicit run bold marks a header row (a bold table style alone does not);
+    text in content controls, text boxes, notes and comments is not extracted (reported); headings
+    are recognised by the built-in "Heading 1–6" style names (directly or through `basedOn`).
+27. pdfplumber 0.11.11 was published on 2026-11-21, 17 days before it was added. Parsing all corpus
+    PDFs takes about 35 s on the development machine (pdfminer character extraction).
 
 ## 8. Missing implementation components
 
@@ -586,7 +668,7 @@ wrapped the value in parentheses); `scripts.check` re-run: 363 passed, 10 skippe
 | Remaining test suites | `tests/integration`, `regression`, `end_to_end` | Foundation onward |
 | Claude Code settings, rules, hook | `.claude/` | Deferred; user-supplied |
 | Evaluation skeleton | `app/evaluation/`, `scripts/run_evaluation.py` | Foundation |
-| PDF and DOCX parsers (HTML, email, XLSX and PPTX done) and the metadata catalog | `app/ingestion/parsers/`, `app/storage/` | Parsing/catalog |
+| OCR for image-only PDFs (all other formats parse), normalization/fingerprinting and the metadata catalog | `app/ingestion/`, `app/storage/` | Parsing/catalog |
 | Lifecycle and version eligibility | `app/lifecycle/` | Parsing/catalog |
 | Pinecone LightRAG adapter, Neo4j | `app/storage/`, `compose.yaml` | Storage compatibility |
 | Indexing and retrieval | `app/retrieval/`, `app/knowledge_graph/`, `scripts/ingest.py` | Indexing/retrieval |

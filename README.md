@@ -3,9 +3,10 @@
 Agentic RAG and knowledge-graph assistant that answers disputes and compliance questions for the
 fictional Harborline Bank with cited, date-aware answers. Learning project; not an authorized banking deployment.
 
-**Status:** foundation plus a read-only source inventory and HTML, email, XLSX and PPTX parsers (a
-library module; no command yet): offline quality checks, CI, validated settings, request/answer
-contracts, a health endpoint and a corpus inventory command. PDF/DOCX parsing, indexing, question
+**Status:** foundation plus a read-only source inventory and HTML, email, XLSX, PPTX, PDF (text
+layer) and DOCX parsers (a library module; no command yet): offline quality checks, CI, validated
+settings, request/answer contracts, a health endpoint and a corpus inventory command. OCR for
+scanned PDFs, indexing, question
 answering, change releases and evaluation are not implemented yet, so there is no ingest or ask
 command. Progress, decisions and
 open issues: [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md).
