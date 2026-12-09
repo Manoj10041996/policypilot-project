@@ -204,6 +204,7 @@ def _run_stage(
         frozen=frozen,
         tokenizer_method=method,
         count_tokens=count,
+        experiment_root=args.experiment_root,
     )
     if not args.execute:
         print(json.dumps(preview(plan), indent=2))

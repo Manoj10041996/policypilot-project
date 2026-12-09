@@ -23,6 +23,7 @@ def approval_dict(plan: StagePlan, **overrides: Any) -> dict[str, Any]:
         "models": list(plan.paid.models),
         "calls": list(plan.paid.calls),
         "config_hash": plan.paid.config_hash,
+        "execution_config_hash": plan.paid.execution_config_hash,
         "dataset_sha256": plan.paid.dataset_sha256,
         "split_digest": plan.paid.split_digest,
         "chunk_set_sha256": plan.chunk_set_sha256,

@@ -234,6 +234,7 @@ def test_the_approval_file_schema_is_closed(world: World) -> None:
         "models",
         "calls",
         "config_hash",
+        "execution_config_hash",
         "dataset_sha256",
         "split_digest",
         "chunk_set_sha256",

@@ -174,6 +174,8 @@ def make_world(tmp: Path, *, seed: int = 11) -> World:
             Candidate("C", "text-embedding-3-large", 256),
             Candidate("D", "text-embedding-3-small", 128),
         ),
+        direct_models=(),  # the derived path; direct requests have their own tests
+        direct_fallback_models=(),
         chunk_target_chars=300,
         chunk_overlap_chars=30,
         batch_size=20,

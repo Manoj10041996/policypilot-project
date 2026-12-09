@@ -26,11 +26,10 @@ from app.evaluation.embedding.budget import (
     estimate_plan,
     estimate_tokens,
     plan_confirmation_stage,
-    plan_development_stage,
 )
 from app.evaluation.embedding.cache import EmbeddingCache, native_identity
 from app.evaluation.embedding.client import EgressLedger, EmbeddingClient
-from app.evaluation.embedding.config import RunConfig
+from app.evaluation.embedding.config import RunConfig, execution_hash_of, generation_for
 from app.evaluation.embedding.derivation import select_validation_sample
 from app.evaluation.embedding.egress import (
     EgressGuard,
@@ -54,6 +53,7 @@ from app.evaluation.embedding.runner import (
     FrozenSelection,
     StageContext,
     development_dataset,
+    development_requests,
     heldout_dataset,
     run_confirmation,
     run_development,
@@ -91,7 +91,10 @@ def build_stage_plan(
     frozen: FrozenSelection | None = None,
     tokenizer_method: str = ESTIMATE_TOKENIZER,
     count_tokens: Callable[[str], int] = estimate_tokens,
+    experiment_root: Path | None = None,
 ) -> StagePlan:
+    """``experiment_root``: if given, the development plan prices only what that experiment's
+    cache does not already hold (what a resumed run would really send); otherwise from scratch."""
     prices = dict(prices if prices is not None else DEFAULT_PRICES)
     pool = build_pool(
         pool_texts,
@@ -118,12 +121,16 @@ def build_stage_plan(
         chunk_texts = _unique([c.text for c in pool.chunks])
         validation = select_validation_sample(chunk_texts, config.validation_size)
         payload = development_payload(pool, questions, validation, config)
-        requests = plan_development_stage(
+        requests = development_requests(
             chunk_texts=chunk_texts,
             question_texts=_unique([t for _, t in questions]),
             validation_texts=validation,
-            models=[r.model for r in config.runs],
-            batch_size=config.batch_size,
+            config=config,
+            cache=(
+                EmbeddingCache(experiment_dir(experiment_root, identity) / "cache")
+                if experiment_root is not None
+                else None
+            ),
             count_tokens=count_tokens,
         )
     elif stage == "confirmation":
@@ -134,7 +141,12 @@ def build_stage_plan(
         evaluable = set(labels.report.evaluable_ids)
         questions = [(q.id, q.question) for q in held.inputs if q.id in evaluable]
         model = next(c.model for c in config.candidates if c.id == frozen.candidate)
-        payload = confirmation_payload(questions, model)
+        chosen = next(c for c in config.candidates if c.id == frozen.candidate)
+        payload = confirmation_payload(
+            questions,
+            model,
+            chosen.dimensions if config.generation(chosen.id) == "direct" else None,
+        )
         requests = plan_confirmation_stage(
             _unique([t for _, t in questions]),
             model=model,
@@ -152,6 +164,7 @@ def build_stage_plan(
         models=tuple(models),
         calls=tuple(payload.calls_as_strings()),
         config_hash=config.config_hash(),
+        execution_config_hash=config.execution_hash(),
         dataset_sha256=dataset.sha256,
         split_digest=manifest.digest(),
         chunk_set_sha256=pool.fingerprint,
@@ -174,6 +187,7 @@ def preview(plan: StagePlan) -> dict[str, object]:
         "models": list(plan.paid.models),
         "calls": list(plan.paid.calls),
         "config_hash": plan.paid.config_hash,
+        "execution_config_hash": plan.paid.execution_config_hash,
         "dataset_sha256": plan.paid.dataset_sha256,
         "split_digest": plan.paid.split_digest,
         "chunk_set_sha256": plan.chunk_set_sha256,
@@ -329,6 +343,8 @@ def freeze_from_report(directory: Path, candidate: str, out: Path) -> FrozenSele
         candidate=candidate,
         development_run_id=manifest["run_id"],
         config_hash=manifest["config_hash"],
+        execution_hash=execution_hash_of(manifest["config"]),
+        generation=generation_for(manifest["config"], candidate),
         dataset_sha256=manifest["dataset_sha256"],
         split_digest=manifest["split_digest"],
         development_recall10=report["candidates"][candidate]["recall@10"],

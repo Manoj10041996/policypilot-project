@@ -88,10 +88,14 @@ def development_payload(
     return PayloadPlan("development", tuple(items), frozenset(calls))
 
 
-def confirmation_payload(questions: Sequence[tuple[str, str]], model: str) -> PayloadPlan:
-    """Only the evaluable *held-out* question strings, for the chosen candidate's model."""
+def confirmation_payload(
+    questions: Sequence[tuple[str, str]], model: str, dimensions: int | None = None
+) -> PayloadPlan:
+    """Only the evaluable *held-out* question strings, for the chosen candidate's model.
+
+    ``dimensions`` is set when the candidate's vectors are requested directly at that dimension."""
     items = [PayloadItem("question", qid, sha256_text(text)) for qid, text in questions]
-    return PayloadPlan("confirmation", tuple(items), frozenset({(model, None)}))
+    return PayloadPlan("confirmation", tuple(items), frozenset({(model, dimensions)}))
 
 
 def availability_payload(config: RunConfig) -> PayloadPlan:

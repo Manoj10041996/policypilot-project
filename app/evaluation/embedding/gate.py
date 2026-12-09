@@ -82,6 +82,7 @@ class Approval(BaseModel):
     models: list[str]
     calls: list[str]
     config_hash: str
+    execution_config_hash: str
     dataset_sha256: str
     split_digest: str
     chunk_set_sha256: str
@@ -108,6 +109,7 @@ class PaidPlan:
     models: tuple[str, ...]
     calls: tuple[str, ...]
     config_hash: str
+    execution_config_hash: str
     dataset_sha256: str
     split_digest: str
     chunk_set_sha256: str
@@ -159,6 +161,7 @@ def authorize(
         "models": (sorted(approval.models), sorted(plan.models)),
         "calls": (sorted(approval.calls), sorted(plan.calls)),
         "configuration": (approval.config_hash, plan.config_hash),
+        "execution configuration": (approval.execution_config_hash, plan.execution_config_hash),
         "dataset": (approval.dataset_sha256, plan.dataset_sha256),
         "split": (approval.split_digest, plan.split_digest),
         "chunk set": (approval.chunk_set_sha256, plan.chunk_set_sha256),

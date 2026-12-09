@@ -12,7 +12,7 @@ import hashlib
 import json
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -129,6 +129,8 @@ class FrozenSelection:
     candidate: str
     development_run_id: str
     config_hash: str
+    execution_hash: str  # the whole configuration, including the direct-request fields
+    generation: str  # native | direct | derived
     dataset_sha256: str
     split_digest: str
     development_recall10: float
@@ -216,6 +218,8 @@ class DryRun:
 class DevelopmentResult:
     run_id: str
     config_hash: str
+    execution_hash: str
+    generation: dict[str, str]
     dataset_sha256: str
     split_digest: str
     split_algorithm: str
@@ -370,9 +374,12 @@ def _rank_and_score(
     chunk_native: _Matrix,
     query_native: _Matrix,
     labels: list[QuestionLabels],
+    *,
+    precomputed: bool = False,
 ) -> tuple[list[QuestionScore], list[tuple[str, ...]]]:
-    chunk_vectors = _vectors(candidate, config, chunk_native)
-    query_vectors = _vectors(candidate, config, query_native)
+    """``precomputed``: the matrices are already at the candidate's dimension (direct requests)."""
+    chunk_vectors = chunk_native if precomputed else _vectors(candidate, config, chunk_native)
+    query_vectors = query_native if precomputed else _vectors(candidate, config, query_native)
     ids = [c.chunk_id for c in chunks]
     by_id = {c.chunk_id: c for c in chunks}
     ranked = rank_chunks(query_vectors, chunk_vectors, ids, config.top_k)
@@ -443,8 +450,118 @@ def _matrix(batch: EmbeddedBatch, texts: list[str]) -> _Matrix:
     return np.array([batch.vector(t) for t in texts])
 
 
-def _missing(texts: Sequence[str], identity: EmbeddingIdentity, cache: EmbeddingCache) -> list[str]:
+def _missing(
+    texts: Sequence[str], identity: EmbeddingIdentity, cache: EmbeddingCache | None
+) -> list[str]:
+    if cache is None:
+        return list(texts)
     return [t for t in texts if cache.get(identity, t) is None]
+
+
+def _index_api_identities(config: RunConfig) -> dict[str, EmbeddingIdentity]:
+    return {
+        c.model: api_identity(config.provider, c.model, c.dimensions)
+        for c in config.candidates
+        if c.id in config.index_candidate_ids
+    }
+
+
+def _labelled(requests: list[PlannedRequest], prefix: str) -> list[PlannedRequest]:
+    return [replace(r, label=f"{prefix} {r.label}") for r in requests]
+
+
+def development_requests(
+    *,
+    chunk_texts: Sequence[str],
+    question_texts: Sequence[str],
+    validation_texts: Sequence[str],
+    config: RunConfig,
+    cache: EmbeddingCache | None,
+    count_tokens: Callable[[str], int],
+) -> list[PlannedRequest]:
+    """What the development stage still has to send: only what is not cached under its identity.
+
+    Native vectors for every model, the derivation-validation sample at the API's own dimension,
+    and, for models in ``direct_models``, the chunks and questions requested directly at the index
+    dimension. Fallback requests are not included: they are budgeted separately, only if used.
+    """
+    api_identities = _index_api_identities(config)
+    plan: list[PlannedRequest] = []
+    for run in config.runs:
+        identity = native_identity(config.provider, run.model, run.native_dimensions)
+        api = api_identities.get(run.model)
+        plan += plan_development_stage(
+            chunk_texts=_missing(chunk_texts, identity, cache),
+            question_texts=_missing(question_texts, identity, cache),
+            validation_texts=_missing(validation_texts, api, cache) if api else [],
+            models=[run.model],
+            batch_size=config.batch_size,
+            count_tokens=count_tokens,
+        )
+        if api is not None and run.model in config.direct_models:
+            plan += _labelled(
+                plan_development_stage(
+                    chunk_texts=_missing(chunk_texts, api, cache),
+                    question_texts=_missing(question_texts, api, cache),
+                    validation_texts=[],
+                    models=[run.model],
+                    batch_size=config.batch_size,
+                    count_tokens=count_tokens,
+                ),
+                "direct",
+            )
+    return plan
+
+
+def fallback_requests(
+    *,
+    model: str,
+    chunk_texts: Sequence[str],
+    question_texts: Sequence[str],
+    config: RunConfig,
+    cache: EmbeddingCache | None,
+    count_tokens: Callable[[str], int],
+) -> list[PlannedRequest]:
+    api = _index_api_identities(config)[model]
+    return _labelled(
+        plan_development_stage(
+            chunk_texts=_missing(chunk_texts, api, cache),
+            question_texts=_missing(question_texts, api, cache),
+            validation_texts=[],
+            models=[model],
+            batch_size=config.batch_size,
+            count_tokens=count_tokens,
+        ),
+        "fallback",
+    )
+
+
+def _embed_direct(
+    model: str,
+    config: RunConfig,
+    pool: Pool,
+    questions: list[str],
+    *,
+    client: EmbeddingClient,
+    cache: EmbeddingCache,
+    guard: BudgetGuard,
+    ledger: EgressLedger,
+    context: StageContext,
+) -> tuple[EmbeddedBatch, EmbeddedBatch]:
+    """Chunks and questions requested from the API at the index dimension (identity ``api``)."""
+    identity = _index_api_identities(config)[model]
+    common: dict[str, Any] = {
+        "identity": identity,
+        "client": client,
+        "cache": cache,
+        "guard": guard,
+        "ledger": ledger,
+        "batch_size": config.batch_size,
+        **context.options(identity, guard),
+    }
+    chunks = embed_texts([EgressText.from_chunk(c) for c in pool.chunks], **common)
+    asked = embed_texts([EgressText("question", q) for q in questions], **common)
+    return chunks, asked
 
 
 def _load_chunk_vectors(
@@ -516,19 +633,14 @@ def run_development(
                 verify_cache(cache, identity, journal.written_keys(identity), context="resume")
 
     # The plan covers only what is not cached yet, so a resumed run budgets only what is left.
-    plan: list[PlannedRequest] = []
-    for run, identity in zip(config.runs, identities, strict=True):
-        api_for_run = api_identities.get(run.model)
-        plan += plan_development_stage(
-            chunk_texts=_missing(chunk_texts, identity, cache),
-            question_texts=_missing(question_texts, identity, cache),
-            validation_texts=(
-                _missing(validation_texts, api_for_run, cache) if api_for_run else []
-            ),
-            models=[run.model],
-            batch_size=config.batch_size,
-            count_tokens=context.count_tokens,
-        )
+    plan = development_requests(
+        chunk_texts=chunk_texts,
+        question_texts=question_texts,
+        validation_texts=validation_texts,
+        config=config,
+        cache=cache,
+        count_tokens=context.count_tokens,
+    )
     estimate = guard.preflight(plan)  # before the first request
     if journal is not None:
         journal.begin_stage("development", context.payload_sha256, guard.ledger_seq)
@@ -536,6 +648,7 @@ def run_development(
     tokens = 0
     validations: list[DerivationValidation] = []
     native: dict[str, tuple[_Matrix, _Matrix]] = {}
+    direct: dict[str, tuple[_Matrix, _Matrix]] = {}  # index-dimension vectors from the API
     for run in config.runs:
         chunk_batch, question_batch = _embed_run(
             run,
@@ -579,8 +692,41 @@ def run_development(
                 top_k=config.validation_top_k,
                 model=run.model,
             )
-            validations.append(result)
-            require_validated([result])  # stop: no scoring on an unvalidated derivation
+            validations.append(result)  # always reported, whatever happens next
+            if run.model in config.direct_models:
+                go_direct = True  # approved: scored from direct vectors, the check is informative
+            elif not result.passed and run.model in config.direct_fallback_models:
+                go_direct = True  # approved fallback, budgeted by its own preflight
+                guard.preflight(
+                    fallback_requests(
+                        model=run.model,
+                        chunk_texts=chunk_texts,
+                        question_texts=question_texts,
+                        config=config,
+                        cache=cache,
+                        count_tokens=context.count_tokens,
+                    )
+                )
+            else:
+                require_validated([result])  # stop: no scoring on an unvalidated derivation
+                go_direct = False
+            if go_direct:
+                direct_chunks, direct_questions = _embed_direct(
+                    run.model,
+                    config,
+                    pool,
+                    questions,
+                    client=client,
+                    cache=cache,
+                    guard=guard,
+                    ledger=ledger,
+                    context=context,
+                )
+                tokens += direct_chunks.tokens + direct_questions.tokens
+                direct[run.model] = (
+                    _matrix(direct_chunks, [c.text for c in pool.chunks]),
+                    _matrix(direct_questions, questions),
+                )
     if journal is not None and journal.stage_state("development") != "completed":
         journal.complete_stage(
             "development", [*identities, *api_identities.values()], guard.ledger_seq
@@ -594,8 +740,17 @@ def run_development(
     strict: dict[str, dict[str, float]] = {}
     for candidate in config.candidates:
         chunk_native, query_native = native[candidate.model]
+        use_direct = candidate.id in config.index_candidate_ids and candidate.model in direct
+        if use_direct:
+            chunk_native, query_native = direct[candidate.model]
         scores[candidate.id], rankings[candidate.id] = _rank_and_score(
-            candidate, config, pool.chunks, chunk_native, query_native, labels
+            candidate,
+            config,
+            pool.chunks,
+            chunk_native,
+            query_native,
+            labels,
+            precomputed=use_direct,
         )
         strict[candidate.id] = _strict_recall10(rankings[candidate.id], labels)
     metrics = {cid: aggregate(s) for cid, s in scores.items()}
@@ -610,6 +765,8 @@ def run_development(
     return DevelopmentResult(
         run_id=_run_id(config, dataset, manifest, "development"),
         config_hash=config.config_hash(),
+        execution_hash=config.execution_hash(),
+        generation={c.id: config.generation(c.id) for c in config.candidates},
         dataset_sha256=dataset.sha256,
         split_digest=manifest.digest(),
         split_algorithm=manifest.algorithm,
@@ -712,6 +869,8 @@ def freeze_selection(result: DevelopmentResult, candidate: str, path: Path) -> F
         candidate=candidate,
         development_run_id=result.run_id,
         config_hash=result.config_hash,
+        execution_hash=result.execution_hash,
+        generation=result.generation[candidate],
         dataset_sha256=result.dataset_sha256,
         split_digest=result.split_digest,
         development_recall10=result.candidates[candidate]["recall@10"],
@@ -743,6 +902,10 @@ def run_confirmation(
         raise IsolationError("confirmation needs a frozen selection")
     if frozen.config_hash != config.config_hash():
         raise FrozenMismatchError("the configuration changed after the selection was frozen")
+    if frozen.execution_hash != config.execution_hash():
+        raise FrozenMismatchError(
+            "the execution configuration (direct-request fields) changed after the freeze"
+        )
     if frozen.dataset_sha256 != dataset.sha256:
         raise FrozenMismatchError("the dataset changed after the selection was frozen")
     marker = out_dir / "confirmation.json"
@@ -754,7 +917,12 @@ def run_confirmation(
     pool, label_set, questions = _prepare(held, pool_texts, config)
     candidate = _candidate(config, frozen.candidate)
     run = RunSpec(candidate.model, config.native_dimensions(candidate.model))
-    identity = native_identity(config.provider, run.model, run.native_dimensions)
+    direct = config.generation(candidate.id) == "direct"
+    identity = (
+        api_identity(config.provider, candidate.model, candidate.dimensions)
+        if direct
+        else native_identity(config.provider, run.model, run.native_dimensions)
+    )
     # Corpus vectors come from the cache only; if any is missing or invalid, stop (no re-embed).
     chunk_matrix = _load_chunk_vectors(pool, identity, cache, context.journal)
     plan = plan_confirmation_stage(
@@ -767,18 +935,30 @@ def run_confirmation(
     if context.journal is not None:
         context.journal.begin_stage("confirmation", context.payload_sha256, guard.ledger_seq)
     ledger = EgressLedger()
-    _, question_batch = _embed_run(
-        run,
-        config,
-        pool,
-        questions,
-        client=client,
-        cache=cache,
-        guard=guard,
-        ledger=ledger,
-        context=context,
-        embed_chunks=False,
-    )
+    if direct:
+        question_batch = embed_texts(
+            [EgressText("question", q) for q in questions],
+            identity=identity,
+            client=client,
+            cache=cache,
+            guard=guard,
+            ledger=ledger,
+            batch_size=config.batch_size,
+            **context.options(identity, guard),
+        )
+    else:
+        _, question_batch = _embed_run(
+            run,
+            config,
+            pool,
+            questions,
+            client=client,
+            cache=cache,
+            guard=guard,
+            ledger=ledger,
+            context=context,
+            embed_chunks=False,
+        )
     if context.journal is not None and context.journal.stage_state("confirmation") != "completed":
         context.journal.complete_stage("confirmation", [identity], guard.ledger_seq)
     evaluable = list(label_set.report.evaluable_ids)
@@ -790,6 +970,7 @@ def run_confirmation(
         chunk_matrix,
         _matrix(question_batch, questions),
         labels,
+        precomputed=direct,
     )
     metrics = aggregate(scores)
     hits = np.array([s.hit10 for s in scores])
@@ -831,6 +1012,8 @@ def run_confirmation(
         "spent_usd": float(result.spent),
         "egress": result.egress,
         "development_run_id": frozen.development_run_id,
+        "generation": frozen.generation,
+        "execution_config_hash": config.execution_hash(),
     }
     with marker.open("x", encoding="utf-8", newline="\n") as handle:
         handle.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")

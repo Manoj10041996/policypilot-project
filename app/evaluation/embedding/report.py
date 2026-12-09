@@ -59,6 +59,14 @@ def write_development_report(
         "git_commit": environment.get("git_commit"),
         "git_dirty": environment.get("git_dirty"),
         "config_hash": result.config_hash,
+        "execution_config_hash": config.execution_hash(),
+        "execution": {
+            "direct_models": list(config.direct_models),
+            "direct_fallback_models": list(config.direct_fallback_models),
+            "generation": {c.id: config.generation(c.id) for c in config.candidates},
+            "note": "excluded from config_hash so the experiment identity, ledger and cache "
+            "stay the same; bound by the approval's execution_config_hash",
+        },
         "config": config.to_dict(),
         "chunker_version": CHUNKER_VERSION,
         "chunk_set_sha256": result.chunk_set_sha256,
