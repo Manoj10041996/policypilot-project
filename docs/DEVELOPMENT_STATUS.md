@@ -1,6 +1,6 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-08 (Task 10 — metadata extraction and registry reconciliation, uncommitted on `feat/metadata-reconciliation`: `scripts.check` all 4 PASS on Windows, 748 passed, 10 skipped (9 API tests per D30, 1 symlink test), 2 `ocr` deselected; real corpus: 365/365 registry rows compared. Previous: Task 09B merged `6f1d084`, pushed, CI run 48135867258 success).
+Last verified: 2026-12-08 (Task 10 — metadata extraction and registry reconciliation: commit `e6c5c32`, `--no-ff` merge `19b3c85` on `main`; post-merge `scripts.check` all 4 PASS on Windows, 748 passed, 10 skipped (9 API tests per D30, 1 symlink test), 2 `ocr` deselected; real corpus: 365/365 registry rows compared; pushed, CI run 48219104265 success. Previous: Task 09B merged `6f1d084`, CI run 48135867258 success).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -10,20 +10,20 @@ fictional Harborline Bank disputes team. Requirements come from the upstream bri
 (`p1-policypilot/PROBLEM_STATEMENT.md`, `p1-policypilot/docs/*.md`); working rules are in
 `CLAUDE.md`; the approved architecture is `docs/policy-pilot-final.drawio.html`.
 
-Completed so far: Tasks 01–09B (repository preparation, bootstrap, quality checks, CI, contracts and
+Completed so far: Tasks 01–10 (repository preparation, bootstrap, quality checks, CI, contracts and
 health endpoint, read-only source inventory, parsers for every supplied format, OCR of the 7
-scanned PDFs), pushed to `main`. Task 09B is a restricted capability: its implementation is
-complete but its accuracy targets failed (D57). Task 10 (metadata extraction and registry
-reconciliation, read-only) is implemented on `feat/metadata-reconciliation`, uncommitted. No
-normalization, catalog, indexing, retrieval or answering exists yet.
+scanned PDFs, read-only metadata extraction and registry reconciliation), pushed to `main`.
+Task 09B is a restricted capability: its implementation is complete but its accuracy targets
+failed (D57). No normalization, catalog, authority rules, lifecycle decisions, indexing,
+retrieval or answering exists yet; Task 11 awaits plan approval.
 
 ## 2. Workspace
 
 | Item | Value | How verified |
 |:--|:--|:--|
 | Implementation repository | `C:\policypilot-project` | `git status --short --branch` |
-| `main` | Task 09B merge `6f1d084` (plus this documentation commit), equal to `origin/main`; pushed, CI run 48135867258 success | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
-| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31). `feat/source-inventory` at `e99a187`, merged; kept local only. `feat/html-email-parsers` at `3fec024`, merged; kept local only. `feat/xlsx-pptx-parsers` at `ba14bd8`, merged; kept local only. `feat/pdf-docx-parsers` at `cff5b6a`, merged; kept local only. `feat/ocr-scanned-pdfs` at `cca81a6`, merged; kept local only | `git branch -vv`, `git ls-remote --heads origin` |
+| `main` | Task 10 merge `19b3c85` (plus this documentation commit), equal to `origin/main`; pushed, CI run 48219104265 success | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
+| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31). `feat/source-inventory` at `e99a187`, merged; kept local only. `feat/html-email-parsers` at `3fec024`, merged; kept local only. `feat/xlsx-pptx-parsers` at `ba14bd8`, merged; kept local only. `feat/pdf-docx-parsers` at `cff5b6a`, merged; kept local only. `feat/ocr-scanned-pdfs` at `cca81a6`, merged; kept local only. `feat/metadata-reconciliation` at `e6c5c32`, merged; kept local only | `git branch -vv`, `git ls-remote --heads origin` |
 | GitHub Actions | enabled; all actions allowed; default workflow token read-only | `gh api repos/…/actions/permissions`, `…/actions/permissions/workflow` |
 | Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` (public; owner has admin rights; `main` unprotected) | `gh repo view`, `gh api …/branches/main` |
 | Reference repository | `p1-policypilot/` — read-only, ignored by the implementation repo | `git check-ignore -v p1-policypilot` |
@@ -333,7 +333,7 @@ implementation, not an accuracy-passed implementation**.
   and the committed version was restored (no content was lost: the change added nothing).
 - References, page images and transcripts live under `artifacts/` (Git-ignored).
 
-### Task 10 — Metadata extraction and registry reconciliation (implemented; uncommitted on `feat/metadata-reconciliation`)
+### Task 10 — Metadata extraction and registry reconciliation (commit `e6c5c32`, `--no-ff` merge `19b3c85`; pushed, CI run 48219104265 success)
 
 Scope approved by the user (2026-12-08) with ten refinements: read-only and deterministic; flag
 missing and conflicting values, never guess; preserve raw values, comparison forms, locations,
@@ -710,13 +710,28 @@ integration tests.
 | Real corpus | `scripts.reconcile_metadata` exit 0: 365/365 rows compared; without transcripts 358 compared + 7 `ocr_transcript_unavailable`; `--reference-root` missing → exit 2 |
 | Reference clone | clean at `799585d` |
 
+### Task 10 post-merge verification
+
+| Check | Result |
+|:--|:--|
+| Pre-commit review | 12 staged files (+1,973 / −5): `app/ingestion/metadata.py`, `app/ingestion/reconciliation.py`, `scripts/reconcile_metadata.py`, 6 test files (`tests/unit/metadata_builders.py`, `test_metadata_extract.py`, `test_metadata_reconcile.py`, `test_reconcile_metadata_cli.py`, `tests/integration/test_metadata_corpus.py`, `test_smoke.py`), `CLAUDE.md`, `README.md`, this file. Nothing from `artifacts/` or `p1-policypilot/`; `uv.lock` unchanged; LF in index and worktree; `git diff --check` clean; secret pattern scan clean. Re-verified before commit in a new session: `scripts.check` all 4 PASS, 748 passed, 10 skipped, 2 deselected |
+| Commit | `e6c5c32` `feat: reconcile document metadata` on `feat/metadata-reconciliation` |
+| Pre-merge | `git fetch` exit 0; `main` equal to `origin/main` at `044092d` and an ancestor of `e6c5c32` |
+| Merge | `git merge --no-ff` → `19b3c85`; 12 files, +1,973 / −5; tree identical to `e6c5c32` |
+| Post-merge local (`main` at `19b3c85`, Windows, uv 0.11.4) | `uv lock --check` exit 0; `uv sync --locked` exit 0; `scripts.check` exit 0, all 4 PASS, **748 passed, 10 skipped, 2 deselected**, 1 warning (third-party FastAPI/OpenTelemetry deprecation). `pytest -m ocr` not re-run (no OCR code changed) |
+| Real corpus (`main`) | `scripts.reconcile_metadata` exit 0 in 73 s: 365 registry rows, 364 files, `rows_by_status` = 365 `compared`; field outcomes identical to the pre-merge run (e.g. `doc_id` 230 agree, 1 conflict, 9 document_only, 20 neither, 98 registry_only, 7 unverified_ocr; `status` 81 agree, 76 conflict, 103 not_comparable); `--reference-root` missing → exit 2 |
+| Push | `044092d..19b3c85` to `origin/main` |
+| GitHub Actions, `main` | Run [48219104265](https://github.com/Manoj10041996/policypilot-project/actions/runs/48219104265) for `19b3c85` (push): **success**; job "Offline quality checks" 21 s; `collected 760 items / 2 deselected / 758 selected`; **712 passed, 46 skipped** (the 37 data-dependent tests skipped at Task 09B plus the 9 new real-corpus metadata tests: no reference corpus or transcripts in CI); all 4 checks passed |
+| Decisions | None new; Task 10 follows D58–D61 (section 5) |
+| Reference clone | clean at `799585d`, `core.autocrlf=false` |
+| Remaining limitations | Section 7, item 29; real-corpus metadata tests run only locally (section 6, CI access to reference data) |
+
 ## 6. Pending work
 
 | Item | When |
 |:--|:--|
 | CI access to reference data: clone upstream at `799585d` with `-c core.autocrlf=false`, or keep data-dependent tests out of default CI | Foundation |
 | User review of the 29 OCR reference transcriptions (`artifacts/ocr_reference/pages/`); only reviewed references can make OCR spans `source_verified` | User |
-| Task 10 — commit `feat: reconcile document metadata` on `feat/metadata-reconciliation`, merge, push | On user approval |
 | Task 11 — normalize canonical text and fingerprint content (Task 09 done; plan to be revisited for the whole corpus, including OCR eligibility per D57, and approved before implementation) | Parsing/catalog — awaiting plan approval |
 | `.claude/settings.json`, `.claude/hooks/check_command.py`, `.claude/rules/evaluation.md`, `.claude/rules/frontend.md` (`ingestion.md` supplied 2026-12-07) | When supplied by the user |
 
