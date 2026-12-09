@@ -9,8 +9,7 @@ import asyncio
 import inspect
 import os
 import socket
-from collections.abc import Callable, Coroutine, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -23,71 +22,13 @@ from lightrag.utils import EmbeddingFunc, Tokenizer
 
 from app.core.config import Settings
 from app.storage import pinecone_vector as pv
+from tests.unit.async_helpers import run_async
+from tests.unit.lightrag_registry_fixture import restore_lightrag_registries  # noqa: F401
+from tests.unit.pinecone_harness import Harness
 
 DUMMY_KEY = "dummy-not-a-real-pinecone-key"
 
-# Captured at import time, before the offline guard patches sockets for a test. asyncio's Windows
-# event loop connects a local socket pair to itself; that is not network traffic, so only the loop
-# creation may use the real ``connect``, and even then only for loopback addresses. Every other
-# socket call, and every non-loopback address, stays blocked.
-_REAL_SOCKET_CONNECT = socket.socket.connect
-LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
-
-
-@contextmanager
-def _local_socketpair_allowed() -> Iterator[None]:
-    guarded = socket.socket.connect
-
-    def loopback_only(self: socket.socket, address: Any) -> Any:
-        host = address[0] if isinstance(address, tuple) else address
-        if host not in LOOPBACK_HOSTS:
-            return guarded(self, address)  # still the offline guard: raises
-        return _REAL_SOCKET_CONNECT(self, address)
-
-    socket.socket.connect = loopback_only  # type: ignore[method-assign]
-    try:
-        yield
-    finally:
-        socket.socket.connect = guarded  # type: ignore[method-assign]
-
-
-def run_async(coroutine: Coroutine[Any, Any, Any]) -> Any:
-    """Run a coroutine on a fresh event loop under the offline guard."""
-    with _local_socketpair_allowed():
-        loop = asyncio.new_event_loop()
-    try:
-        return loop.run_until_complete(coroutine)
-    finally:
-        loop.close()
-
-
 # --- registry isolation ----------------------------------------------------------------------
-
-
-@pytest.fixture(autouse=True)
-def restore_lightrag_registries(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Snapshot LightRAG's three registries and put them back in place after the test."""
-    storages = dict(lightrag_kg.STORAGES)
-    vector_impls = list(lightrag_kg.STORAGE_IMPLEMENTATIONS["VECTOR_STORAGE"]["implementations"])
-    env_requirements = {k: list(v) for k, v in lightrag_kg.STORAGE_ENV_REQUIREMENTS.items()}
-    original_key = os.environ.get("PINECONE_API_KEY")
-    storages_id = id(lightrag_kg.STORAGES)
-    impls_id = id(lightrag_kg.STORAGE_IMPLEMENTATIONS["VECTOR_STORAGE"]["implementations"])
-    env_id = id(lightrag_kg.STORAGE_ENV_REQUIREMENTS)
-    yield
-    monkeypatch.undo()  # this fixture is torn down before the test's own monkeypatches otherwise
-    if original_key is None:
-        os.environ.pop("PINECONE_API_KEY", None)  # prepare_pinecone_environment may have set it
-    else:
-        os.environ["PINECONE_API_KEY"] = original_key
-    lightrag_kg.STORAGES.clear()
-    lightrag_kg.STORAGES.update(storages)
-    lightrag_kg.STORAGE_IMPLEMENTATIONS["VECTOR_STORAGE"]["implementations"][:] = vector_impls
-    lightrag_kg.STORAGE_ENV_REQUIREMENTS.clear()
-    lightrag_kg.STORAGE_ENV_REQUIREMENTS.update(env_requirements)
-    assert id(lightrag_kg.STORAGES) == storages_id
-    assert id(lightrag_kg.STORAGE_IMPLEMENTATIONS["VECTOR_STORAGE"]["implementations"]) == impls_id
-    assert id(lightrag_kg.STORAGE_ENV_REQUIREMENTS) == env_id
 
 
 def registry_state() -> tuple[dict[str, str], list[str], dict[str, list[str]]]:
@@ -362,7 +303,7 @@ def make_adapter(namespace: str = "chunks") -> pv.PineconeVectorDBStorage:
     return pv.PineconeVectorDBStorage(
         namespace=namespace,
         workspace="contract",
-        global_config={},
+        global_config={"vector_db_storage_cls_kwargs": {"cosine_better_than_threshold": 0.2}},
         embedding_func=make_embedding(),
         meta_fields={"content"},
     )
@@ -415,47 +356,6 @@ def test_the_adapter_requires_an_embedding_function(api_key_env: None) -> None:
         )
 
 
-UNSUPPORTED_CALLS: list[tuple[str, tuple[Any, ...]]] = [
-    ("query", ("text", 3)),
-    ("upsert", ({"id": {"content": "x"}},)),
-    ("delete_entity", ("name",)),
-    ("delete_entity_relation", ("name",)),
-    ("get_by_id", ("id",)),
-    ("get_by_ids", (["id"],)),
-    ("get_by_ids_strict", (["id"],)),
-    ("get_vectors_by_ids", (["id"],)),
-    ("delete", (["id"],)),
-    ("drop", ()),
-    ("get_exact_count", ()),
-    ("is_empty", ()),
-    ("index_done_callback", ()),
-]
-
-
-@pytest.mark.parametrize(("method", "args"), UNSUPPORTED_CALLS)
-def test_every_data_operation_raises_the_not_implemented_error(
-    api_key_env: None, method: str, args: tuple[Any, ...]
-) -> None:
-    adapter = make_adapter()
-    with pytest.raises(pv.PineconeAdapterNotImplementedError, match=method):
-        run_async(getattr(adapter, method)(*args))
-
-
-def test_the_not_implemented_error_is_a_not_implemented_error() -> None:
-    assert issubclass(pv.PineconeAdapterNotImplementedError, NotImplementedError)
-
-
-def test_initialize_and_finalize_are_no_ops(api_key_env: None) -> None:
-    adapter = make_adapter()
-    assert run_async(adapter.initialize()) is None
-    assert run_async(adapter.finalize()) is None
-
-
-def test_the_module_states_it_is_not_an_operational_backend() -> None:
-    assert "not an operational" in (pv.__doc__ or "").lower()
-    assert "not an operational" in (pv.PineconeVectorDBStorage.__doc__ or "").lower()
-
-
 # --- real LightRAG construction --------------------------------------------------------------
 
 
@@ -493,7 +393,10 @@ def test_real_lightrag_builds_three_adapters_with_distinct_namespaces(
     assert rag.relationships_vdb.meta_fields >= {"src_id", "tgt_id"}
 
 
-def test_real_lightrag_initializes_and_finalizes_offline(api_key_env: None, tmp_path: Path) -> None:
+def test_real_lightrag_initializes_and_finalizes_offline_against_a_fake_index(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    harness = Harness(monkeypatch)
     pv.register_pinecone_adapter()
     rag = build_lightrag(tmp_path)
 
@@ -502,6 +405,9 @@ def test_real_lightrag_initializes_and_finalizes_offline(api_key_env: None, tmp_
         await rag.finalize_storages()
 
     run_async(lifecycle())
+    assert len(harness.opened) == 3, "one client per vector store (chunks, entities, relationships)"
+    assert {c for c, _ in harness.index.calls} <= {"describe_index", "query", "fetch"}
+    assert harness.index.data == {}, "nothing was written: LightRAG had nothing to index"
 
 
 def test_real_lightrag_refuses_to_start_without_a_credential(

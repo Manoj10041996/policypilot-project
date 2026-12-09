@@ -10,6 +10,7 @@ dependencies = [
     "neo4j>=6.4.1,<7",
     "openpyxl==3.1.5",
     "pdfplumber==0.11.11",
+    "pinecone==10.3.0",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
     "python-docx==1.2.0",
