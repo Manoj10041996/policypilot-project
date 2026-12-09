@@ -48,3 +48,17 @@ def test_reconcile_metadata_command_starts_and_prints_help() -> None:
 
     assert result.returncode == 0, result.stderr
     assert "read-only" in result.stdout
+
+
+def test_build_catalog_command_starts_and_prints_help() -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "scripts.build_catalog", "--help"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "version catalog" in result.stdout

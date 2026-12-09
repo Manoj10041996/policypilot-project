@@ -115,6 +115,26 @@ not be compared the row says why (for example `ocr_transcript_unavailable`). Exi
 the report was produced; 2 means the input or configuration is unusable. At reference commit
 `799585d`, with the local OCR transcripts, all 365 rows are compared in about 90 s.
 
+## Version catalog (SQLite)
+
+```powershell
+uv run --locked python -m scripts.build_catalog   # writes POLICYPILOT_CATALOG_PATH, prints a JSON summary
+```
+
+Records the corpus and registry as the catalog's baseline (default
+`artifacts/catalog/catalog.sqlite`, Git-ignored): every physical file with its SHA-256, parse
+outcome and exact canonical text (hash-checked on every read, OCR eligibility kept); every
+registry row with its full Task 10 result; one version per `(doc_id, version)` with each metadata
+value's confirmation and evidence; path mappings; and every identity issue (collisions,
+ambiguous paths, unresolved identities, unavailable files). Identity comes only from Task 10
+evidence; files without it stay unresolved with their text. Validity is not inferred and no
+version is marked eligible for retrieval; collisions are blocked. History is append-only. The
+catalog is written to a temporary file and replaces the target only after integrity checks; a
+repeated build of the same baseline changes nothing, and a different baseline is refused. Exit
+codes: 0 recorded or unchanged, 2 unusable input/configuration/catalog, 3 different baseline
+already recorded. At reference commit `799585d`, with the local OCR transcripts, the build takes
+about 90 s and the catalog is about 36 MB.
+
 ## OCR of the scanned PDFs (restricted capability)
 
 ```powershell
