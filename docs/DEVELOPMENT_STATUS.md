@@ -1,6 +1,6 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-08 (Task 14 — version and lifecycle eligibility: implemented, uncommitted on `feat/temporal-eligibility` from `main` `72c18fc`; `scripts.check` all 4 PASS on Windows, 945 passed, 10 skipped, 2 `ocr` deselected. Previous: Task 13 merged `f7c340c`, CI run 48230305569 success).
+Last verified: 2026-12-09 (Task 14 — version and lifecycle eligibility: commit `59c95aa`, `--no-ff` merge `7195b4c` on `main`; post-merge `scripts.check` all 4 PASS on Windows, 945 passed, 10 skipped (9 API tests per D30, 1 symlink test), 2 `ocr` deselected; pushed, CI run 48243138179 success. Previous: Task 13 merged `f7c340c`, CI run 48230305569 success).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -16,7 +16,7 @@ scanned PDFs, read-only metadata extraction and registry reconciliation), pushed
 Task 09B is a restricted capability: its implementation is complete but its accuracy targets
 failed (D57). Task 13, the SQLite version catalog (identity, provenance, path history, canonical
 text; D62–D70), is merged and pushed (`f7c340c`). Task 14, pure version and lifecycle
-eligibility primitives (D71–D80), is implemented on `feat/temporal-eligibility`, uncommitted.
+eligibility primitives (D71–D80), is merged and pushed (`7195b4c`).
 No normalization, baseline lifecycle derivation, release application, rule table, authority
 rules, indexing, retrieval or answering exists yet; Task 11 (normalization and fingerprinting) awaits plan approval and is
 required before any retrieval indexing.
@@ -26,8 +26,8 @@ required before any retrieval indexing.
 | Item | Value | How verified |
 |:--|:--|:--|
 | Implementation repository | `C:\policypilot-project` | `git status --short --branch` |
-| `main` | Task 13 merge `f7c340c` (plus this documentation commit), equal to `origin/main`; pushed, CI run 48230305569 success | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
-| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31). `feat/source-inventory` at `e99a187`, merged; kept local only. `feat/html-email-parsers` at `3fec024`, merged; kept local only. `feat/xlsx-pptx-parsers` at `ba14bd8`, merged; kept local only. `feat/pdf-docx-parsers` at `cff5b6a`, merged; kept local only. `feat/ocr-scanned-pdfs` at `cca81a6`, merged; kept local only. `feat/metadata-reconciliation` at `e6c5c32`, merged; kept local only `feat/version-catalog` at `cf55a06`, merged; kept local only. | `git branch -vv`, `git ls-remote --heads origin` |
+| `main` | Task 14 merge `7195b4c` (plus this documentation commit), equal to `origin/main`; pushed, CI run 48243138179 success | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
+| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31). `feat/source-inventory` at `e99a187`, merged; kept local only. `feat/html-email-parsers` at `3fec024`, merged; kept local only. `feat/xlsx-pptx-parsers` at `ba14bd8`, merged; kept local only. `feat/pdf-docx-parsers` at `cff5b6a`, merged; kept local only. `feat/ocr-scanned-pdfs` at `cca81a6`, merged; kept local only. `feat/metadata-reconciliation` at `e6c5c32`, merged; kept local only `feat/version-catalog` at `cf55a06`, merged; kept local only. `feat/temporal-eligibility` at `59c95aa`, merged; kept local only. | `git branch -vv`, `git ls-remote --heads origin` |
 | GitHub Actions | enabled; all actions allowed; default workflow token read-only | `gh api repos/…/actions/permissions`, `…/actions/permissions/workflow` |
 | Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` (public; owner has admin rights; `main` unprotected) | `gh repo view`, `gh api …/branches/main` |
 | Reference repository | `p1-policypilot/` — read-only, ignored by the implementation repo | `git check-ignore -v p1-policypilot` |
@@ -439,7 +439,7 @@ candidates and unknown email versions stay unresolved (no version 1 is invented)
    build's refusal to replace a recorded baseline. `VersionCatalog.open` refuses any other
    schema version until a migration exists.
 
-### Task 14 — Version and lifecycle eligibility (implemented; uncommitted on `feat/temporal-eligibility`)
+### Task 14 — Version and lifecycle eligibility (commit `59c95aa`, `--no-ff` merge `7195b4c`; pushed, CI run 48243138179 success)
 
 Plan approved by the user (2026-12-08) with twelve refinements; decisions D71–D80. Pure,
 deterministic domain logic: no SQLite access or migration, no release files read, no retrieval,
@@ -873,6 +873,22 @@ integration tests.
 | Not run | AI evaluation (no harness exists); `pytest -m ocr` (no OCR code changed); real-corpus tests (no corpus input in this task) |
 | Reference clone | clean at `799585d` |
 
+### Task 14 post-merge verification
+
+| Check | Result |
+|:--|:--|
+| Pre-commit review | 8 staged files (+1,576 / −6): `app/lifecycle/__init__.py`, `facts.py`, `eligibility.py`, `tests/unit/lifecycle_builders.py`, `tests/unit/test_lifecycle_eligibility.py`, `tests/regression/test_temporal_eligibility.py`, `CLAUDE.md`, this file. The untracked `plan-review/` folder left untouched and unstaged. LF in index and worktree; `git diff --cached --check` clean; secret pattern scan clean; no path under `artifacts/` or `p1-policypilot/`; `uv.lock` and `pyproject.toml` unchanged. The rule-break script changed only `app/lifecycle/eligibility.py` (never a test file) and restored it byte-identical; none of its changes remain; unit and regression tests 886 passed, 1 skipped before commit |
+| Commit | `59c95aa` `feat: enforce temporal document eligibility` on `feat/temporal-eligibility` |
+| Pre-merge | `git ls-remote` `main` = `72c18fc` = local `main` |
+| Merge | `git merge --no-ff` → `7195b4c`; 8 files, +1,576 / −6; tree identical to `59c95aa` |
+| Post-merge local (`main` at `7195b4c`, Windows, uv 0.11.4) | `uv lock --check` exit 0; `uv sync --locked` exit 0; `scripts.check` exit 0, all 4 PASS, **945 passed, 10 skipped, 2 deselected**, 1 warning (third-party FastAPI/OpenTelemetry deprecation) |
+| Push | `72c18fc..7195b4c` to `origin/main` |
+| GitHub Actions, `main` | Run [48243138179](https://github.com/Manoj10041996/policypilot-project/actions/runs/48243138179) for `7195b4c` (push): **success**; job "Offline quality checks" 33 s; `collected 957 items / 2 deselected / 955 selected`; **896 passed, 59 skipped** (797 before plus the 99 new Task 14 tests; the 59 data-dependent tests skip without the reference corpus); all 4 checks passed |
+| Decisions | D71–D80 (section 4) |
+| Not run | AI evaluation (no harness); `pytest -m ocr` (no OCR code changed); real-corpus tests (no corpus input in this task) |
+| Reference clone | clean at `799585d` |
+| Remaining integration | Section 6: baseline lifecycle derivation; change-release reconciliation (event validation, journal, DELETE target resolution, collision reassessment); lifecycle integration (facts from events, persisted eligibility with a schema migration, retrieval filter); authority resolution and the rule table; Task 11 (required before indexing); Task 12 scope pending roadmap reconciliation. Limitations: section 7, items 40–45 |
+
 ## 6. Pending work
 
 | Item | When |
@@ -880,7 +896,6 @@ integration tests.
 | CI access to reference data: clone upstream at `799585d` with `-c core.autocrlf=false`, or keep data-dependent tests out of default CI | Foundation |
 | User review of the 29 OCR reference transcriptions (`artifacts/ocr_reference/pages/`); only reviewed references can make OCR spans `source_verified` | User |
 | Identity collisions DOP-210@v2 and DOP-211@v2 (edited legacy copies) and the unresolved records (20 emails without a version, XLS-ESC v4 ID conflict, Approval Authority Matrix with two registry rows) need a user or authority decision, or release semantics | User / later tasks |
-| Task 14 — commit `feat: enforce temporal document eligibility` on `feat/temporal-eligibility`, merge, push | On user approval |
 | Baseline lifecycle derivation: turn catalog evidence into lifecycle facts (starts, established open ends, supersession only where established) and decide the 65 registry-`superseded` versions with evidence, not status labels | Parsing/catalog — needs a plan and approval |
 | Lifecycle integration: release events → facts (change feed processor), persisted eligibility in SQLite (schema migration), retrieval filter | Releases / indexing / retrieval |
 | Change-release reconciliation: validate each event (schema, path, payload SHA-256), apply in folder then line order with a durable `event_id` journal; reconcile event metadata with the catalog and document text; resolve the DOC-less DELETE to its source location; reassess the DOP-210@v2 and DOP-211@v2 collisions and the unresolved identities with evidence | Releases — needs a plan and approval |
