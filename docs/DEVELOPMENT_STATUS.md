@@ -1,6 +1,6 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-09 (Task 14 — version and lifecycle eligibility: commit `59c95aa`, `--no-ff` merge `7195b4c` on `main`; post-merge `scripts.check` all 4 PASS on Windows, 945 passed, 10 skipped (9 API tests per D30, 1 symlink test), 2 `ocr` deselected; pushed, CI run 48243138179 success. Previous: Task 13 merged `f7c340c`, CI run 48230305569 success).
+Last verified: 2026-12-09 (Task 15 — Docker Neo4j foundation: commit `02d32d0`, `--no-ff` merge `1230b24` on `main`; post-merge `scripts.check` all 4 PASS on Windows, 965 passed, 10 skipped, 6 deselected; Neo4j healthy and smoke test connected; pushed, CI run 48262399403 success. Previous: Task 14 merged `7195b4c`, CI run 48243138179 success).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -26,7 +26,7 @@ required before any retrieval indexing.
 | Item | Value | How verified |
 |:--|:--|:--|
 | Implementation repository | `C:\policypilot-project` | `git status --short --branch` |
-| `main` | Task 14 merge `7195b4c` (plus this documentation commit), equal to `origin/main`; pushed, CI run 48243138179 success | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
+| `main` | Task 15 merge `1230b24` (plus this documentation commit), equal to `origin/main`; pushed, CI run 48262399403 success | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
 | Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31). `feat/source-inventory` at `e99a187`, merged; kept local only. `feat/html-email-parsers` at `3fec024`, merged; kept local only. `feat/xlsx-pptx-parsers` at `ba14bd8`, merged; kept local only. `feat/pdf-docx-parsers` at `cff5b6a`, merged; kept local only. `feat/ocr-scanned-pdfs` at `cca81a6`, merged; kept local only. `feat/metadata-reconciliation` at `e6c5c32`, merged; kept local only `feat/version-catalog` at `cf55a06`, merged; kept local only. `feat/temporal-eligibility` at `59c95aa`, merged; kept local only. | `git branch -vv`, `git ls-remote --heads origin` |
 | GitHub Actions | enabled; all actions allowed; default workflow token read-only | `gh api repos/…/actions/permissions`, `…/actions/permissions/workflow` |
 | Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` (public; owner has admin rights; `main` unprotected) | `gh repo view`, `gh api …/branches/main` |
@@ -470,7 +470,7 @@ no network, no new dependency.
    schema migration, Task 13 item 5); wiring decisions into retrieval; the rule table
    (`[rule_from, rule_to)`).
 
-### Task 15 — Docker Neo4j foundation (branch `chore/neo4j-container`; not committed)
+### Task 15 — Docker Neo4j foundation (commit `02d32d0`, `--no-ff` merge `1230b24`; pushed, CI run 48262399403 success)
 
 Plan approved by the user (2026-12-09), then revised (same day) to follow the workflow
 Docker Hub official image → `docker/neo4j/Dockerfile` → `docker compose build` → local image
@@ -914,6 +914,21 @@ integration tests.
 | Not run | AI evaluation (no harness); `pytest -m ocr` (no OCR code changed); real-corpus tests (no corpus input in this task) |
 | Reference clone | clean at `799585d` |
 | Remaining integration | Section 6: baseline lifecycle derivation; change-release reconciliation (event validation, journal, DELETE target resolution, collision reassessment); lifecycle integration (facts from events, persisted eligibility with a schema migration, retrieval filter); authority resolution and the rule table; Task 11 (required before indexing); Task 12 scope pending roadmap reconciliation. Limitations: section 7, items 40–45 |
+
+### Task 15 post-merge verification
+
+| Check | Result |
+|:--|:--|
+| Commit | `02d32d0` `chore: configure Neo4j container` on `chore/neo4j-container` (11 files, +591 / −3); branch kept |
+| Local verification on the branch | `docker compose config --quiet` (also with `--profile ocr`); `docker compose build neo4j`; `docker compose up -d --build --wait neo4j` healthy; running container image `policypilot-neo4j:5.26.34`; `http://localhost:7474` HTTP 200 (`neo4j_version` 5.26.34, community); smoke test over `localhost:7687`; live tests 4 passed (a temporary node survived `up -d --force-recreate`, then removed: 0 left) |
+| Secrets | the generated password found 0 times in `docker history`, `docker image inspect`, tracked and untracked files, or the diff; `.env` untracked |
+| Merge | `git merge --no-ff` → `1230b24` (parents `155461b`, `02d32d0`) |
+| Post-merge local (`main`, Windows, uv 0.11.4) | `uv lock --check` exit 0; `uv sync --locked` exit 0; `scripts.check` exit 0, all 4 PASS, **965 passed, 10 skipped, 6 deselected**, 1 warning; smoke test connected; container healthy; volume `policypilot-project_neo4j_data` preserved |
+| Push | `155461b..1230b24` to `origin/main`; `main` = `origin/main` |
+| GitHub Actions, `main` | Run [48262399403](https://github.com/Manoj10041996/policypilot-project/actions/runs/48262399403) for `1230b24` (push): **success**; job "Offline quality checks" 32 s; lockfile check, locked install and `scripts.check` succeeded; format, lint, types, tests PASS; `collected 981 items / 6 deselected / 975 selected`; **916 passed, 59 skipped** (the 59 data-dependent tests skip without the reference corpus; the Neo4j live tests are deselected). The separate "pages build and deployment" run 48262398101 also succeeded |
+| Decisions | D81–D83 (section 4) |
+| Not run | AI evaluation (no harness); `pytest -m ocr` (no OCR code changed; only the OCR compose config was validated); a separate `docker compose down`/`up` cycle (recreation was tested with `--force-recreate`) |
+| Limitations | The Neo4j live tests run only locally (CI has no Docker). `CLAUDE.md` §9 still lists Neo4j as planned; not edited. LightRAG integration, graph indexing and a backend service are later tasks |
 
 ## 6. Pending work
 
