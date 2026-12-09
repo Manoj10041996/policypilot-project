@@ -6,6 +6,7 @@ requires-python = ">=3.13"
 dependencies = [
     "beautifulsoup4==4.15.0",
     "fastapi>=0.165.1",
+    "neo4j>=6.4.1,<7",
     "openpyxl==3.1.5",
     "pdfplumber==0.11.11",
     "pydantic>=2.14.4",

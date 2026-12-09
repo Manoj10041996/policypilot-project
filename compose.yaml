@@ -1,7 +1,11 @@
-# PolicyPilot services. Only the OCR runtime exists so far (Task 09B); it runs on demand:
+# PolicyPilot services. The OCR runtime (Task 09B) runs on demand:
 #   docker compose build ocr
 #   docker compose run --rm ocr            # recognise the scanned PDFs into artifacts/ocr
 #   docker compose run --rm ocr --help
+# Neo4j (Task 15) is the graph store; credentials come from NEO4J_USERNAME / NEO4J_PASSWORD in
+# .env (ignored by Git), the same variables the application reads:
+#   docker compose up -d --build --wait neo4j   # then: uv run python -m scripts.neo4j_smoke
+#   docker compose down                    # never add -v: it would delete the graph volume
 services:
   ocr:
     build:
@@ -21,3 +25,46 @@ services:
     environment:
       POLICYPILOT_REFERENCE_ROOT: /reference
       POLICYPILOT_OCR_TRANSCRIPT_DIR: /output
+
+  # Neo4j Community 5.26 LTS, built locally from docker/neo4j/Dockerfile (official image pinned by
+  # version and digest). LightRAG 1.5.8 needs Neo4j driver 5.x
+  # or 6.x and falls back to the default database on Community Edition; APOC is optional for it
+  # and is left disabled. Bolt and the browser listen on loopback only.
+  neo4j:
+    build:
+      context: .
+      dockerfile: docker/neo4j/Dockerfile
+    image: policypilot-neo4j:5.26.34
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
+    volumes:
+      - neo4j_data:/data
+    environment:
+      PP_GRAPH_USER: ${NEO4J_USERNAME:-neo4j}
+      PP_GRAPH_PASSWORD: ${NEO4J_PASSWORD:-}
+      NEO4J_server_memory_heap_initial__size: 512m
+      NEO4J_server_memory_heap_max__size: 1g
+      NEO4J_server_memory_pagecache_size: 512m
+    # NEO4J_AUTH is derived here from the existing credentials, so the password is never written
+    # in this file. An empty password stops the container with a clear message.
+    entrypoint:
+      - sh
+      - -c
+      - |
+        if [ -z "$$PP_GRAPH_PASSWORD" ]; then
+          echo "NEO4J_PASSWORD is not set; add it to .env" >&2
+          exit 1
+        fi
+        export NEO4J_AUTH="$$PP_GRAPH_USER/$$PP_GRAPH_PASSWORD"
+        exec tini -g -- /startup/docker-entrypoint.sh neo4j
+    healthcheck:
+      test: ["CMD-SHELL", 'cypher-shell -u "$$PP_GRAPH_USER" -p "$$PP_GRAPH_PASSWORD" "RETURN 1"']
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+
+volumes:
+  neo4j_data:

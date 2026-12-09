@@ -470,6 +470,29 @@ no network, no new dependency.
    schema migration, Task 13 item 5); wiring decisions into retrieval; the rule table
    (`[rule_from, rule_to)`).
 
+### Task 15 — Docker Neo4j foundation (branch `chore/neo4j-container`; not committed)
+
+Plan approved by the user (2026-12-09), then revised (same day) to follow the workflow
+Docker Hub official image → `docker/neo4j/Dockerfile` → `docker compose build` → local image
+`policypilot-neo4j:5.26.34` → container → `localhost:7474` (browser) and `localhost:7687` (Bolt).
+Decisions D81–D83.
+
+1. Compatibility checked first: LightRAG 1.5.8 (`lightrag-hku` wheel read, nothing installed)
+   requires the `neo4j` driver `>=5,<7`, falls back to the default database when Community
+   Edition cannot `CREATE DATABASE`, and uses APOC only optionally (it has a non-APOC fallback).
+   Hence Neo4j Community 5.26.34 (LTS line), APOC disabled, driver `neo4j` 6.4.1 (`uv add`).
+2. Files: `docker/neo4j/Dockerfile` (only `FROM` the pinned official image plus `LABEL`s; no
+   `COPY`, packages or build arguments); `compose.yaml` `neo4j` service (`build` + `image:
+   policypilot-neo4j:5.26.34`, named volume `neo4j_data`, loopback-only ports, health check,
+   `NEO4J_AUTH` derived at start-up from `NEO4J_USERNAME`/`NEO4J_PASSWORD`, no `${VAR:?}`);
+   `app/storage/neo4j_check.py` and `scripts/neo4j_smoke.py` (bounded timeouts capped at 10 s,
+   retries only for "server not reachable yet", errors carry the exception type only);
+   `.env.example` note; tests `tests/unit/test_compose_neo4j.py`,
+   `tests/unit/test_neo4j_check.py`, `tests/integration/test_neo4j_live.py` (`live`).
+3. `.env` (ignored) received a generated random `NEO4J_PASSWORD`; nothing else in it changed.
+4. Not in this task: LightRAG integration, graph indexing, vector storage, a backend service.
+   `CLAUDE.md` §9 still says Neo4j is planned; it was not edited (needs approval).
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -555,6 +578,9 @@ no network, no new dependency.
 | D78 | `VersionDeleted` removes the whole version from operative and history results for every date at its checkpoint and later. `SourceRemoved` (a path-specific DELETE) removes only that source location; the version and its other sources remain; removing the last source gives `no_available_source`, not a deletion | Refinement 4 |
 | D79 | Identity is checkpoint-specific: the assessment of the latest checkpoint that made one applies; disagreeing assessments within one checkpoint are unresolved; a collision stays blocked until an explicit reassessment, and removing a conflicting source does not reassess | Refinement 5; D64 |
 | D80 | Two versions of one document eligible on the same date are both blocked (`overlapping_versions`), never chosen by recency. Document-version validity is separate from rule validity (rule table later). Lifecycle eligibility never establishes citation eligibility (D57 unchanged). Task 14 is pure: no SQLite migration, release application, retrieval integration or external service | Refinements 8, 9, 11; CLAUDE.md §5 |
+| D81 | Neo4j is Community 5.26.34 pinned by tag and digest `sha256:0bf0ec1c…cc88` (verified by pulling), built locally as `policypilot-neo4j:5.26.34` from `docker/neo4j/Dockerfile`; 5.26.35 (published 2026-12-08) was not chosen. APOC stays disabled (LightRAG has a fallback) | Task 15; LightRAG 1.5.8 source |
+| D82 | No new credential settings: `NEO4J_AUTH` is built inside the container from the existing `NEO4J_USERNAME`/`NEO4J_PASSWORD`; an empty password stops the container; compose files avoid `${VAR:?}` so other services (OCR) work without it | Task 15 approval conditions |
+| D83 | Connection waits are bounded: timeouts = request timeout capped at 10 s, retries only for `ServiceUnavailable` up to `POLICYPILOT_MAX_RETRIES`, authentication errors never retried | Task 15; CLAUDE.md §7 |
 
 ## 5. Verification results
 
@@ -1048,7 +1074,7 @@ integration tests.
 | Evaluation skeleton | `app/evaluation/`, `scripts/run_evaluation.py` | Foundation |
 | Normalization/fingerprinting (required before retrieval indexing; the version catalog exists, D62–D70) | `app/ingestion/` | Parsing/catalog |
 | Baseline lifecycle derivation and persisted eligibility (pure eligibility rules exist, D71–D80) | `app/lifecycle/`, `app/storage/` | Parsing/catalog |
-| Pinecone LightRAG adapter, Neo4j | `app/storage/`, `compose.yaml` | Storage compatibility |
+| Pinecone LightRAG adapter, Neo4j graph adapter (the Neo4j container exists, Task 15) | `app/storage/` | Storage compatibility |
 | Indexing and retrieval | `app/retrieval/`, `app/knowledge_graph/`, `scripts/ingest.py` | Indexing/retrieval |
 | Deadline, SQL and regulation tools | `app/tools/` | Tools |
 | Agent, answer generation, citation validation | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
