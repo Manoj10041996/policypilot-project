@@ -14,13 +14,20 @@ enforced here; the provider offers no hard cap that this code could promise.
   have billed it); a successful one is settled at the reported usage.
 """
 
+import base64
+import hashlib
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from math import ceil
+from pathlib import Path
 from typing import Final, Self
 
+import tiktoken
+
 from app.core.config import Settings
+from app.evaluation.embedding.gate import CL100K_SHA256
 from app.evaluation.embedding.spend import SpendLedger
 
 DEFAULT_PRICES: Final[Mapping[str, Decimal]] = {
@@ -35,6 +42,10 @@ class BudgetError(Exception):
     """The budget cannot be checked or the plan is unusable."""
 
 
+class TokenizerUnavailableError(BudgetError):
+    """The verified tokenizer vocabulary is missing or does not match; nothing is downloaded."""
+
+
 class BudgetExceededError(BudgetError):
     """The estimate or the running total would exceed the configured cap."""
 
@@ -45,6 +56,40 @@ class BudgetUnknownError(BudgetError):
 
 def estimate_tokens(text: str) -> int:
     return max(1, ceil(len(text) / 4))
+
+
+DEFAULT_VOCAB: Final = Path("artifacts/embedding_eval/tokenizer/cl100k_base.tiktoken")
+CL100K_PATTERN: Final = (
+    r"""'(?i:[sdmt]|ll|ve|re)|[^\r\n\p{L}\p{N}]?+\p{L}++|\p{N}{1,3}+| ?[^\s\p{L}\p{N}]++[\r\n]*+"""
+    r"""|\s++$|\s*[\r\n]|\s+(?!\S)|\s"""
+)
+
+
+def exact_token_counter(
+    vocab_path: Path = DEFAULT_VOCAB, expected_sha256: str = CL100K_SHA256
+) -> Callable[[str], int]:
+    """Exact ``cl100k_base`` token counts from a local, hash-verified vocabulary file.
+
+    The one-time download is a separate, approved step. This function reads the local file only,
+    refuses on a missing file or a hash mismatch, and never touches the network (it builds the
+    encoding itself instead of letting ``tiktoken`` fetch anything).
+    """
+    try:
+        data = vocab_path.read_bytes()
+    except OSError as error:
+        raise TokenizerUnavailableError(
+            f"the tokenizer vocabulary {vocab_path.name} is not available locally"
+        ) from error
+    if hashlib.sha256(data).hexdigest() != expected_sha256:
+        raise TokenizerUnavailableError(f"{vocab_path.name} does not match the verified SHA-256")
+    ranks = {
+        base64.b64decode(token): int(rank)
+        for token, rank in (line.split() for line in data.splitlines() if line)
+    }
+    encoding = tiktoken.Encoding(
+        name="cl100k_base", pat_str=CL100K_PATTERN, mergeable_ranks=ranks, special_tokens={}
+    )
+    return lambda text: max(1, len(encoding.encode(text)))
 
 
 def token_cost(model: str, tokens: int, prices: Mapping[str, Decimal] = DEFAULT_PRICES) -> Decimal:
@@ -254,6 +299,7 @@ class BudgetGuard:
         self._spent = Decimal(0)
         self._stage_spent = Decimal(0)
         self._attempts = 0
+        self._kinds: Counter[str] = Counter()
         self._last_attempt: int | None = None
 
     @classmethod
@@ -295,7 +341,11 @@ class BudgetGuard:
             )
         return estimate
 
-    def reserve(self, model: str, estimated_tokens: int) -> int:
+    def attempts_by_kind(self) -> dict[str, int]:
+        """Attempts made by this guard, e.g. ``{"embedding": 4, "lookup": 2}``."""
+        return dict(self._kinds)
+
+    def reserve(self, model: str, estimated_tokens: int, kind: str = "embedding") -> int:
         """Charge one attempt at its estimate *before* it is sent; returns the attempt id."""
         cost = token_cost(model, estimated_tokens, self._prices)
         if self.spent + cost > self.cap:
@@ -309,12 +359,13 @@ class BudgetGuard:
                 f"({self.stage_spent + cost} > {self.stage_cap} USD); nothing further was sent"
             )
         if self._ledger is not None:
-            attempt = self._ledger.reserve(self.stage, model, estimated_tokens, cost)
+            attempt = self._ledger.reserve(self.stage, model, estimated_tokens, cost, kind)
         else:
             self._spent += cost
             self._stage_spent += cost
             attempt = self._attempts + 1
         self._attempts += 1
+        self._kinds[kind] += 1
         self._last_attempt = attempt
         return attempt
 

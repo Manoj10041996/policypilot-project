@@ -187,15 +187,16 @@ def authorize(
         raise GateError("the stage's worst-case cost exceeds the approved stage budget")
     if already_spent_usd + plan.worst_case_usd > total:
         raise GateError("the cumulative worst case would exceed the approved total budget")
-    if plan.stage != "availability":
+    if approval.tokenizer.method != plan.tokenizer_method:
+        raise GateError("the approved tokenizer method differs from the one the run would use")
+    if (
+        plan.tokenizer_method == EXACT_TOKENIZER
+        and approval.tokenizer.vocab_sha256 != CL100K_SHA256
+    ):
+        raise GateError("the approval does not record the verified cl100k_base vocabulary")
+    if plan.stage != "availability" and plan.tokenizer_method != EXACT_TOKENIZER:
         # Strict budget enforcement needs exact local token counts, not a character estimate.
-        if plan.tokenizer_method != EXACT_TOKENIZER:
-            raise GateError("exact local token counting is not available for this stage")
-        if (
-            approval.tokenizer.method != EXACT_TOKENIZER
-            or approval.tokenizer.vocab_sha256 != CL100K_SHA256
-        ):
-            raise GateError("the approval does not record the verified cl100k_base vocabulary")
+        raise GateError("exact local token counting is not available for this stage")
     return approval
 
 

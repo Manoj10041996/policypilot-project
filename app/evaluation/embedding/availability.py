@@ -72,7 +72,7 @@ def run_availability(
         entry: dict[str, object] = {}
         lookup = getattr(client, "retrieve_model", None)
         if lookup is not None:
-            attempt = guard.reserve(run.model, 0)  # a free call, still recorded in the ledger
+            attempt = guard.reserve(run.model, 0, kind="lookup")  # free, but recorded
             entry["lookup"] = lookup(run.model)
             guard.settle(run.model, estimated_tokens=0, actual_tokens=0, attempt=attempt)
         identity = native_identity(config.provider, run.model, run.native_dimensions)
@@ -87,7 +87,8 @@ def run_availability(
             **_without_batch_hook(options),
         )
         norms = [float(np.linalg.norm(native.vector(t))) for t in SYNTHETIC_TEXTS]
-        estimated = sum(estimate_tokens(t) for t in SYNTHETIC_TEXTS)
+        count = options.get("count_tokens", estimate_tokens)
+        estimated = sum(count(t) for t in SYNTHETIC_TEXTS)
         entry.update(
             {
                 "native_dimensions": len(native.vector(SYNTHETIC_TEXTS[0])),
@@ -147,6 +148,7 @@ def run_availability(
         "models": models,
         "ok": all_ok,
         "spent_usd": float(guard.spent),
+        "requests": guard.attempts_by_kind(),
         "note": "A smoke check on synthetic strings; the 20-text validation is separate.",
         "egress": egress.summary(),
     }

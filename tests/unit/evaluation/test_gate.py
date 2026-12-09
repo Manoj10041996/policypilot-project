@@ -186,13 +186,25 @@ def test_the_exact_tokenizer_path_requires_the_verified_vocabulary(
                 tmp_path, plan, tokenizer={"method": EXACT_TOKENIZER, "vocab_sha256": "0" * 64}
             ),
         )
-    with pytest.raises(GateError, match="vocabulary"):
+    with pytest.raises(GateError, match="tokenizer method differs"):
         _authorize(
             plan,
             write_approval(
                 tmp_path, plan, tokenizer={"method": ESTIMATE_TOKENIZER, "vocab_sha256": None}
             ),
         )
+
+
+def test_the_approved_tokenizer_method_must_match_for_every_stage(
+    world: World, tmp_path: Path
+) -> None:
+    exact_plan = _plan(world, "availability", tokenizer_method=EXACT_TOKENIZER)
+    approval = write_approval(
+        tmp_path, exact_plan, tokenizer={"method": ESTIMATE_TOKENIZER, "vocab_sha256": None}
+    )
+    with pytest.raises(GateError, match="tokenizer method differs"):
+        _authorize(exact_plan, approval)
+    _authorize(exact_plan, write_approval(tmp_path, exact_plan))
 
 
 def test_experiment_identity_changes_with_every_bound_element() -> None:

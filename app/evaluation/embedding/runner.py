@@ -311,6 +311,7 @@ def dry_run(
     config: RunConfig,
     max_retries: int,
     cap: Decimal | None,
+    count_tokens: Callable[[str], int] = estimate_tokens,
 ) -> DryRun:
     """Everything a development run would do before its first request: no client, no network.
 
@@ -326,12 +327,13 @@ def dry_run(
         validation_texts=select_validation_sample(chunk_texts, config.validation_size),
         models=[r.model for r in config.runs],
         batch_size=config.batch_size,
+        count_tokens=count_tokens,
     )
     heldout = set(manifest.heldout_ids)
     heldout_strings = [i.question for i in dataset.inputs if i.id in heldout]
     priciest = max(DEFAULT_PRICES, key=lambda m: DEFAULT_PRICES[m])
     confirmation_plan = plan_confirmation_stage(
-        heldout_strings, model=priciest, batch_size=config.batch_size
+        heldout_strings, model=priciest, batch_size=config.batch_size, count_tokens=count_tokens
     )
     return DryRun(
         pool=describe_pool(pool_texts, pool, pool_report),
@@ -342,7 +344,7 @@ def dry_run(
         confirmation=estimate_plan(confirmation_plan, max_retries=max_retries, cap=cap),
         development_questions=len(manifest.development_ids),
         heldout_questions=len(manifest.heldout_ids),
-        heldout_question_tokens=sum(estimate_tokens(q) for q in heldout_strings),
+        heldout_question_tokens=sum(count_tokens(q) for q in heldout_strings),
     )
 
 

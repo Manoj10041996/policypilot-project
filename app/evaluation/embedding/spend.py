@@ -51,6 +51,7 @@ class _Attempt:
     model: str
     reserved: Decimal
     settled: Decimal | None = None
+    kind: str = "embedding"
 
     @property
     def cost(self) -> Decimal:
@@ -192,7 +193,7 @@ class SpendLedger:
                     raise LedgerCorruptError("the ledger belongs to a different experiment")
             elif kind == "reserve":
                 self._attempts[self._seq + 1] = _Attempt(
-                    data["stage"], data["model"], Decimal(data["cost"])
+                    data["stage"], data["model"], Decimal(data["cost"]), None, data["kind"]
                 )
             elif kind == "settle":
                 attempt = self._attempts[data["attempt"]]
@@ -235,12 +236,26 @@ class SpendLedger:
     def attempts(self) -> int:
         return len(self._attempts)
 
-    def reserve(self, stage: str, model: str, estimated_tokens: int, cost: Decimal) -> int:
+    def attempts_by_kind(self) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for attempt in self._attempts.values():
+            counts[attempt.kind] = counts.get(attempt.kind, 0) + 1
+        return counts
+
+    def reserve(
+        self, stage: str, model: str, estimated_tokens: int, cost: Decimal, kind: str = "embedding"
+    ) -> int:
         attempt = self._append(
             "reserve",
-            {"stage": stage, "model": model, "est_tokens": estimated_tokens, "cost": str(cost)},
+            {
+                "stage": stage,
+                "model": model,
+                "est_tokens": estimated_tokens,
+                "cost": str(cost),
+                "kind": kind,
+            },
         )
-        self._attempts[attempt] = _Attempt(stage, model, cost)
+        self._attempts[attempt] = _Attempt(stage, model, cost, None, kind)
         return attempt
 
     def settle(self, attempt: int, actual_tokens: int, cost: Decimal) -> None:

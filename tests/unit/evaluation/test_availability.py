@@ -60,6 +60,7 @@ def test_the_check_sends_only_synthetic_strings_and_reports_what_came_back(
     client = LookupFake(world.native_dimensions)
     report, ledger = _run(world, tmp_path, client)
     assert report["ok"] is True and report["synthetic_texts"] == 3
+    assert report["requests"] == {"lookup": 2, "embedding": 4}  # not six requests of one kind
     assert {t for r in client.requests for t in r.inputs} <= set(SYNTHETIC_TEXTS)
     assert len(client.requests) == 4  # native + shortened for two models
     models = report["models"]

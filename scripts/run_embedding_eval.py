@@ -27,11 +27,22 @@ from pydantic import SecretStr
 
 from app.core.config import ConfigurationError, load_settings
 from app.evaluation.dataset import DatasetError, load_dataset
-from app.evaluation.embedding.budget import BudgetError
+from app.evaluation.embedding.budget import (
+    DEFAULT_VOCAB,
+    BudgetError,
+    estimate_tokens,
+    exact_token_counter,
+)
 from app.evaluation.embedding.client import EmbeddingClient, EmbeddingError
 from app.evaluation.embedding.config import DEFAULT_CONFIG
 from app.evaluation.embedding.egress import EgressViolationError
-from app.evaluation.embedding.gate import GateError, authorize, utc_now
+from app.evaluation.embedding.gate import (
+    ESTIMATE_TOKENIZER,
+    EXACT_TOKENIZER,
+    GateError,
+    authorize,
+    utc_now,
+)
 from app.evaluation.embedding.journal import CacheLostError, JournalError
 from app.evaluation.embedding.paid_run import (
     ClientFactory,
@@ -76,6 +87,7 @@ def _parser() -> argparse.ArgumentParser:
     dry.add_argument("--dataset", type=Path)
     dry.add_argument("--catalog", type=Path, help="SQLite version catalog (default: settings)")
     dry.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
+    dry.add_argument("--tokenizer-vocab", type=Path, default=DEFAULT_VOCAB)
     dry.add_argument(
         "--out",
         type=Path,
@@ -91,6 +103,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--dataset", type=Path)
     run.add_argument("--catalog", type=Path)
     run.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
+    run.add_argument("--tokenizer-vocab", type=Path, default=DEFAULT_VOCAB)
     run.add_argument("--frozen", type=Path, help="frozen selection file (confirmation only)")
     run.add_argument(
         "--experiment-root", type=Path, default=Path("artifacts/embedding_eval/experiments")
@@ -177,6 +190,7 @@ def _run_stage(
     except SplitError as error:
         return _fail(f"split manifest: {error}", 2)
     texts, _ = load_pool_texts(catalog)
+    count, method = _tokenizer(args.tokenizer_vocab)
     if args.stage == "confirmation" and args.frozen is None:
         return _fail("the confirmation stage needs --frozen (a frozen selection)", 2)
     frozen = read_frozen(args.frozen) if args.frozen else None
@@ -188,6 +202,8 @@ def _run_stage(
         config=DEFAULT_CONFIG,
         max_retries=max_retries,
         frozen=frozen,
+        tokenizer_method=method,
+        count_tokens=count,
     )
     if not args.execute:
         print(json.dumps(preview(plan), indent=2))
@@ -220,11 +236,19 @@ def _run_stage(
         max_retries=max_retries,
         timeout=timeout,
         frozen=frozen,
+        count_tokens=count,
         command="python -m scripts.run_embedding_eval " + " ".join(argv),
         environment=collect_git_state(REPO_ROOT),
     )
     print(json.dumps(result, indent=2, default=str))
     return 0
+
+
+def _tokenizer(path: Path) -> tuple[Callable[[str], int], str]:
+    """Exact local counts when the verified vocabulary is present, otherwise the estimate."""
+    if path.is_file():
+        return exact_token_counter(path), EXACT_TOKENIZER
+    return estimate_tokens, ESTIMATE_TOKENIZER
 
 
 def _default_client_factory(
@@ -307,6 +331,7 @@ def _dry_run(args: argparse.Namespace, argv: Sequence[str]) -> int:
         config=DEFAULT_CONFIG,
         max_retries=settings.max_retries,
         cap=cap,
+        count_tokens=_tokenizer(args.tokenizer_vocab)[0],
     )
     if args.out is not None:
         try:

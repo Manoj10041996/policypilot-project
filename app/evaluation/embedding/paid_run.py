@@ -90,6 +90,7 @@ def build_stage_plan(
     prices: dict[str, Decimal] | None = None,
     frozen: FrozenSelection | None = None,
     tokenizer_method: str = ESTIMATE_TOKENIZER,
+    count_tokens: Callable[[str], int] = estimate_tokens,
 ) -> StagePlan:
     prices = dict(prices if prices is not None else DEFAULT_PRICES)
     pool = build_pool(
@@ -108,7 +109,7 @@ def build_stage_plan(
     )
     if stage == "availability":
         payload = availability_payload(config)
-        requests = plan_availability(config)
+        requests = plan_availability(config, count_tokens)
     elif stage == "development":
         dev = development_dataset(dataset, manifest)
         labels = build_labels(dev.gold.values(), pool)
@@ -123,6 +124,7 @@ def build_stage_plan(
             validation_texts=validation,
             models=[r.model for r in config.runs],
             batch_size=config.batch_size,
+            count_tokens=count_tokens,
         )
     elif stage == "confirmation":
         if frozen is None:
@@ -134,7 +136,10 @@ def build_stage_plan(
         model = next(c.model for c in config.candidates if c.id == frozen.candidate)
         payload = confirmation_payload(questions, model)
         requests = plan_confirmation_stage(
-            _unique([t for _, t in questions]), model=model, batch_size=config.batch_size
+            _unique([t for _, t in questions]),
+            model=model,
+            batch_size=config.batch_size,
+            count_tokens=count_tokens,
         )
     else:
         raise ValueError(f"unknown stage {stage!r}")
@@ -199,6 +204,7 @@ def execute_stage(
     max_retries: int,
     timeout: float,
     frozen: FrozenSelection | None = None,
+    count_tokens: Callable[[str], int] = estimate_tokens,
     sleep: Callable[[float], None] | None = None,
     command: str = "",
     environment: dict[str, object] | None = None,
@@ -240,7 +246,7 @@ def execute_stage(
             stage=plan.stage,
             payload_sha256=plan.payload.sha256,
             calibration=Calibration(),
-            count_tokens=estimate_tokens,
+            count_tokens=count_tokens,
             **({"sleep": sleep} if sleep is not None else {}),
             max_retry_after=min(60.0, timeout),
         )
