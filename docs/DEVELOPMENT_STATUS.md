@@ -529,6 +529,75 @@ Pinecone call, no indexing or retrieval, no Neo4j wiring. Full contract and risk
 6. Not in this task: the real adapter (Pinecone SDK, namespaces, dimensions, scores, deletion,
    restart, version isolation), the Neo4j graph adapter, KV/status storage tests, indexing.
 
+### Embedding model evaluation (branch `feat/embedding-eval-infrastructure`, worktree `C:\policypilot-embedding-eval`; commits `e462944`, `772dd60`; not merged, not pushed)
+
+Experiment `5ac1b7964b465e7d` (frozen split 83 development / 34 held-out questions; plan in
+`docs/EMBEDDING_MODEL_EVALUATION_PLAN.md`). Every figure below is read from artifacts under
+`artifacts/embedding_eval/experiments/5ac1b7964b465e7d/` (`development_report/`, `confirmation/`,
+`spend.jsonl`, `frozen_selection.json`) and from the stage previews, not from memory.
+
+1. **Runs, in order.** Availability check (accepted, $0.0000069). First development run: stopped at
+   the pre-registered derivation gate (large: min cosine 0.999975, norm error 3.38e-04, 1 ranking
+   mismatch against a limit of 0); no scoring; $0.11121864 spent, 3,955 native large vectors cached.
+   Plan revision 2 (user approval): candidate A requested directly with `dimensions=1024`; thresholds
+   and candidates unchanged; approval `dev-rev2-20261209T155820Z`. Second development run completed
+   (run `fe1060e3ca75`): 81 requests, 1,702,024 tokens, $0.12715504 (equal to the nominal estimate,
+   no retries); the 3,955 native large vectors were reused and no earlier request was repeated; the
+   first run had embedded almost nothing for the small model (3 synthetic vectors per identity).
+2. **Derivation validation (20 samples).** Large: min cosine 0.999975, norm error 3.38e-04, 1 ranking
+   mismatch, **failed** (reported, not hidden; candidate A is scored from direct API vectors).
+   Small: 0.999996, 4.51e-04, 0 mismatches, passed (candidate B scored from locally derived vectors;
+   its direct-request fallback was approved and not used).
+3. **Development results** (n = 70 evaluable questions; Recall@10 / MRR@20 / nDCG@10 / version
+   confusion@10): A large-1024 direct 0.614 / 0.393 / 0.338 / 0.074; B small-1024 derived 0.600 / 0.396
+   / 0.339 / 0.066; C large-3072 0.614 / 0.410 / 0.354 / 0.071; D small-1536 0.614 / 0.391 / 0.340 /
+   0.073. Paired Recall@10 differences (95% bootstrap, 1,000 resamples, seed 20261209, percentage
+   points): B−A −1.4 [−10.0, +8.6]; C−A 0.0 [0.0, 0.0]; D−B +1.4 [0.0, +4.3]. Every Recall@20 is below
+   0.85 (A 0.714), so embeddings alone are weak. The decision rule's verdict is **inconclusive**.
+4. **Sensitivity.** Fully matched questions (n = 66): Recall@10 A 0.606, B 0.591, C 0.606, D 0.606;
+   B−A −1.5 [−12.1, +9.1]. Exact and exact-plus-whitespace labels (n = 51): A 0.569, B 0.510, C 0.569,
+   D 0.529; B−A −5.9 [−17.6, +5.9]. Strict labels (n = 69): A 0.580, B 0.565, C 0.565, D 0.580. No
+   interval excludes zero.
+5. **Selection (user decision, 2026-12-09).** Candidate A (`text-embedding-3-large`, 1024 dimensions
+   requested directly, cosine) was selected as an **explicit engineering decision**, not as a result:
+   there is **no statistically significant superiority over small**. Frozen with
+   `frozen_selection.json` (execution hash `fec7256f…`, generation `direct`).
+6. **Held-out confirmation (once, candidate A only; approval `conf-20261209T160706Z`).** 30 evaluable
+   held-out questions (34 total; 2 unanswerable and 2 version-absent excluded), 1 request with 30
+   question strings and 679 tokens, nothing else sent, cached direct chunk vectors reused (none
+   re-embedded). Recall@10 0.667 (95% bootstrap [50.0, 83.3] points), Recall@20 0.767, MRR@20 0.317,
+   nDCG@10 0.310, version confusion@10 0.067, document hit@10 0.900, version hit@10 0.800. Fully
+   matched (n = 26): Recall@10 0.615, MRR@20 0.311, nDCG@10 0.289, confusion@10 0.058. The pre-registered
+   criterion (a held-out Recall@10 more than 10 points below development triggers an investigation) is
+   **satisfied**: held-out 0.667 versus development 0.614 (+5.2 points), `investigate` false. The claim
+   is absolute for this configuration, not a model comparison.
+7. **Cost.** Confirmation $0.00008827 (stage cap $0.01). Cumulative **$0.23846885** of the $1.00 cap
+   (availability $0.0000069 + first development $0.11121864 + second development $0.12715504 +
+   confirmation $0.00008827). Spend ledger and journal are the original ones.
+8. **Experiment identity.** `direct_models` and `direct_fallback_models` are outside `config_hash` so
+   the identity, ledger and cache stay the same. They are still bound: the approval carries
+   `execution_config_hash` (refused on mismatch), the manifest and freeze record it and the
+   per-candidate generation, and confirmation refuses a changed execution configuration (tests in
+   `test_execution_config.py`, `test_direct_requests.py`).
+9. **Verification.** `scripts.check` on `772dd60`: 1347 passed, 69 skipped, 6 deselected; format, lint,
+   types and tests PASS. The second development run executed with the revision uncommitted (its
+   manifest records `git_dirty: true`); confirmation ran from the clean committed tree. Nothing was
+   merged or pushed, and Pinecone was not accessed.
+10. **Limitations.** Small samples (70 development, 30 held-out questions; wide intervals; the
+    held-out run is now spent and is not an independent set for later tuning); labels exist only where a
+    quote matched the baseline text (19 development matches are markup-tier); the chunker is
+    provisional and retrieval is embedding-only (no graph, keyword or temporal filter); the
+    development run was not repeated and provider embeddings can vary between calls; the first
+    development run's cost is included above; `recognized_only` OCR text and gold were not sent; the
+    held-out exact-only subset (n = 23) was not computed by the confirmation stage; the hidden
+    evaluation set may differ from the public one.
+11. **Final Pinecone configuration (proposed, not applied).** Existing index `policypilot`: dense,
+    cosine, serverless AWS `us-east-1`, deletion protection on, 1024 dimensions, tagged
+    `policypilot_embedding_model=text-embedding-3-large` and `policypilot_embedding_dim=1024`;
+    vectors requested from OpenAI `text-embedding-3-large` with `dimensions=1024` (not truncated
+    locally); `POLICYPILOT_EMBEDDING_MODEL=text-embedding-3-large`. The index tags, the Pinecone
+    smoke test and any indexing remain pending separate approval.
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -620,6 +689,10 @@ Pinecone call, no indexing or retrieval, no Neo4j wiring. Full contract and risk
 | D84 | LightRAG is pinned to the stable `lightrag-hku==1.5.8` with no extras; the Pinecone adapter is registered only through `register_pinecone_adapter()`, which edits `STORAGES`, `STORAGE_IMPLEMENTATIONS["VECTOR_STORAGE"]["implementations"]` and `STORAGE_ENV_REQUIREMENTS` in place, never reassigns them, refuses conflicts and rolls back on failure | Task 16; CLAUDE.md §2 |
 | D85 | The adapter is a contract skeleton: data operations raise `PineconeAdapterNotImplementedError`, no in-memory fake, `initialize`/`finalize` no-ops; it must not be enabled for production indexing or retrieval until the real adapter replaces it | Task 16 approval conditions |
 | D86 | The credential stays `PINECONE_API_KEY` in `Settings`; it is exported to `os.environ` only for LightRAG's check, and the adapter rejects empty or blank values because LightRAG tests only that the variable exists | Task 16; LightRAG 1.5.8 `check_storage_env_vars` |
+| D99 | Candidate A (`text-embedding-3-large`, 1024 dimensions, requested directly, cosine) is selected as an explicit engineering decision after an inconclusive development comparison; no statistical superiority over small is claimed | User decision (2026-12-09); development run `fe1060e3ca75` |
+| D100 | Large at 1024 is requested directly from the API because its derivation check failed (1 ranking mismatch, limit 0); thresholds and candidates were not changed; small stays derived, its direct fallback was approved and unused | User approval of plan revision 2 |
+| D101 | `direct_models` and `direct_fallback_models` stay outside `config_hash` (identity, ledger and cache preserved) and are bound by `execution_config_hash` in the approval, the manifest and the frozen selection | User requirement; commit `772dd60` |
+| D102 | Held-out confirmation was run once for candidate A: Recall@10 0.667 on 30 questions, criterion satisfied, cost $0.00008827; the held-out split is spent for tuning purposes | Approved confirmation stage |
 
 ## 5. Verification results
 
