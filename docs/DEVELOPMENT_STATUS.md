@@ -1,6 +1,6 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-09 (Task 15 — Docker Neo4j foundation: commit `02d32d0`, `--no-ff` merge `1230b24` on `main`; post-merge `scripts.check` all 4 PASS on Windows, 965 passed, 10 skipped, 6 deselected; Neo4j healthy and smoke test connected; pushed, CI run 48262399403 success. Previous: Task 14 merged `7195b4c`, CI run 48243138179 success).
+Last verified: 2026-12-09 (Task 16 — LightRAG Pinecone adapter contract: commit `dd18f69`, `--no-ff` merge `63eb43c` on `main`; post-merge `scripts.check` all 4 PASS on Windows, 1016 passed, 10 skipped, 6 deselected; 51 contract tests pass locally and in Linux CI; pushed, CI run 48269989662 success. Previous: Task 15 merged `1230b24`, CI run 48262399403 success).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -26,7 +26,7 @@ required before any retrieval indexing.
 | Item | Value | How verified |
 |:--|:--|:--|
 | Implementation repository | `C:\policypilot-project` | `git status --short --branch` |
-| `main` | Task 15 merge `1230b24` (plus this documentation commit), equal to `origin/main`; pushed, CI run 48262399403 success | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
+| `main` | Task 16 merge `63eb43c` (plus this documentation commit), equal to `origin/main`; pushed, CI run 48269989662 success | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
 | Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31). `feat/source-inventory` at `e99a187`, merged; kept local only. `feat/html-email-parsers` at `3fec024`, merged; kept local only. `feat/xlsx-pptx-parsers` at `ba14bd8`, merged; kept local only. `feat/pdf-docx-parsers` at `cff5b6a`, merged; kept local only. `feat/ocr-scanned-pdfs` at `cca81a6`, merged; kept local only. `feat/metadata-reconciliation` at `e6c5c32`, merged; kept local only `feat/version-catalog` at `cf55a06`, merged; kept local only. `feat/temporal-eligibility` at `59c95aa`, merged; kept local only. | `git branch -vv`, `git ls-remote --heads origin` |
 | GitHub Actions | enabled; all actions allowed; default workflow token read-only | `gh api repos/…/actions/permissions`, `…/actions/permissions/workflow` |
 | Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` (public; owner has admin rights; `main` unprotected) | `gh repo view`, `gh api …/branches/main` |
@@ -493,7 +493,7 @@ Decisions D81–D83.
 4. Not in this task: LightRAG integration, graph indexing, vector storage, a backend service.
    `CLAUDE.md` §9 still says Neo4j is planned; it was not edited (needs approval).
 
-### Task 16 — LightRAG Pinecone adapter contract (branch `feat/lightrag-pinecone-contract`; not committed)
+### Task 16 — LightRAG Pinecone adapter contract (commit `dd18f69`, `--no-ff` merge `63eb43c`; pushed, CI run 48269989662 success)
 
 Plan approved by the user (2026-12-09); decisions D84–D86. Contract only: no Pinecone SDK, no
 Pinecone call, no indexing or retrieval, no Neo4j wiring. Full contract and risks:
@@ -968,6 +968,19 @@ integration tests.
 | Decisions | D81–D83 (section 4) |
 | Not run | AI evaluation (no harness); `pytest -m ocr` (no OCR code changed; only the OCR compose config was validated); a separate `docker compose down`/`up` cycle (recreation was tested with `--force-recreate`) |
 | Limitations | The Neo4j live tests run only locally (CI has no Docker). `CLAUDE.md` §9 still lists Neo4j as planned; not edited. LightRAG integration, graph indexing and a backend service are later tasks |
+
+### Task 16 post-merge verification
+
+| Check | Result |
+|:--|:--|
+| Commit | `dd18f69` `feat: establish LightRAG Pinecone adapter contract` on `feat/lightrag-pinecone-contract` (6 files, +2,245 / −4); branch kept. A pre-commit review hardened the tests: `PINECONE_API_KEY` is restored after each test (a mutation check proved the earlier leak), and the Windows event-loop exception allows loopback only, with a test that the guard stays blocking; the file also passes in reverse order |
+| Merge | `git merge --no-ff` → `63eb43c` (parents `51a0449`, `dd18f69`); only the six approved files |
+| Post-merge local (`main`, Windows, uv 0.11.4) | `uv lock --check` exit 0; `uv sync --locked` exit 0; contract tests 51 passed; `scripts.check` all 4 PASS, **1016 passed, 10 skipped, 6 deselected**; Neo4j smoke test connected; container healthy; volume `policypilot-project_neo4j_data` preserved |
+| Push | `51a0449..63eb43c` to `origin/main`; `main` = `origin/main` |
+| GitHub Actions, `main` | Run [48269989662](https://github.com/Manoj10041996/policypilot-project/actions/runs/48269989662) for `63eb43c` (push): **success**; job "Offline quality checks"; lockfile check, locked install and `scripts.check` succeeded; format, lint, types, tests PASS; `collected 1032 items / 6 deselected / 1026 selected`; **967 passed, 59 skipped** (916 before plus the 51 contract tests; the skip count is unchanged). The log shows `test_pinecone_registration.py` as 51 passes (31 + 20 dots, no `F` or `s`), including the real-LightRAG offline initialization and the registry/credential restoration tests, on Linux |
+| Dependencies | `lightrag-hku==1.5.8` (installed in CI as `+ lightrag-hku==1.5.8`); the Pinecone SDK is not installed and not in `uv.lock` |
+| Not run | live Pinecone, LLM, embedding or paid calls (none exist); AI evaluation (no harness); `pytest -m ocr` |
+| Limitations | The adapter is a contract skeleton, not an operational backend; registration relies on LightRAG's private registries; the real adapter, Neo4j graph adapter, KV/status storage tests and indexing remain; the live Neo4j tests and data-dependent tests run only locally |
 
 ## 6. Pending work
 
