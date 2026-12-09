@@ -97,6 +97,24 @@ At reference commit `799585d` the command exits 0. It reports 364 files (5 syste
 all structurally valid) and 365 registry rows, with no unregistered files and no missing paths. One
 registry path has two rows, and two pairs of files have identical content.
 
+## Metadata reconciliation (read-only)
+
+```powershell
+uv run --locked python -m scripts.reconcile_metadata            # JSON summary on stdout
+uv run --locked python -m scripts.reconcile_metadata --entries  # plus one record per registry row
+```
+
+Compares every row of `data/registry/dms_export.csv` with what its document prints (document
+ID, title, version, status, effective date, owner) in its front and back matter and running
+header/footer. Each field gets an outcome such as `agree`, `conflict`, `document_only`,
+`registry_only` or `unverified_ocr`; values are kept raw and in comparison form with their
+location. Selections are provisional; conflicts, ambiguous registry rows and unverified OCR
+select nothing, and nothing is resolved or written. Archive folders, printed archive markings and
+file-name versions are flags, not evidence. Every registry row is listed; when a document could
+not be compared the row says why (for example `ocr_transcript_unavailable`). Exit code 0 means
+the report was produced; 2 means the input or configuration is unusable. At reference commit
+`799585d`, with the local OCR transcripts, all 365 rows are compared in about 90 s.
+
 ## OCR of the scanned PDFs (restricted capability)
 
 ```powershell

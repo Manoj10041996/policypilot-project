@@ -34,3 +34,17 @@ def test_ocr_scans_command_starts_and_prints_help() -> None:
 
     assert result.returncode == 0, result.stderr
     assert "OCR container" in result.stdout
+
+
+def test_reconcile_metadata_command_starts_and_prints_help() -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "scripts.reconcile_metadata", "--help"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "read-only" in result.stdout

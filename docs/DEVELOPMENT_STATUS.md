@@ -1,6 +1,6 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-08 (Task 09B — OCR, restricted capability (D57): commit `cca81a6`, `--no-ff` merge `6f1d084` on `main`, pushed; CI run 48135867258 success (636 passed, 37 skipped); post-merge Windows `scripts.check` all 4 PASS, 663 passed, 10 skipped (9 API tests per D30, 1 symlink test), 2 `ocr` deselected; `pytest -m ocr` 2 passed. Accuracy acceptance failed and stays failed).
+Last verified: 2026-12-08 (Task 10 — metadata extraction and registry reconciliation, uncommitted on `feat/metadata-reconciliation`: `scripts.check` all 4 PASS on Windows, 748 passed, 10 skipped (9 API tests per D30, 1 symlink test), 2 `ocr` deselected; real corpus: 365/365 registry rows compared. Previous: Task 09B merged `6f1d084`, pushed, CI run 48135867258 success).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -13,8 +13,9 @@ fictional Harborline Bank disputes team. Requirements come from the upstream bri
 Completed so far: Tasks 01–09B (repository preparation, bootstrap, quality checks, CI, contracts and
 health endpoint, read-only source inventory, parsers for every supplied format, OCR of the 7
 scanned PDFs), pushed to `main`. Task 09B is a restricted capability: its implementation is
-complete but its accuracy targets failed (D57). No normalization, catalog, indexing, retrieval or
-answering exists yet.
+complete but its accuracy targets failed (D57). Task 10 (metadata extraction and registry
+reconciliation, read-only) is implemented on `feat/metadata-reconciliation`, uncommitted. No
+normalization, catalog, indexing, retrieval or answering exists yet.
 
 ## 2. Workspace
 
@@ -332,6 +333,56 @@ implementation, not an accuracy-passed implementation**.
   and the committed version was restored (no content was lost: the change added nothing).
 - References, page images and transcripts live under `artifacts/` (Git-ignored).
 
+### Task 10 — Metadata extraction and registry reconciliation (implemented; uncommitted on `feat/metadata-reconciliation`)
+
+Scope approved by the user (2026-12-08) with ten refinements: read-only and deterministic; flag
+missing and conflicting values, never guess; preserve raw values, comparison forms, locations,
+registry row numbers and citation eligibility; account for every registry row. Field-level
+authority, change releases, discrepancy resolution and lifecycle decisions are later tasks.
+
+1. Survey (read-only): registry 365 rows; blanks — `doc_id` 29 (20 emails, 9 shared-drive),
+   `version` 44, `status` 51, `effective_date` 71; one path with two rows (Approval Authority
+   Matrix, v1 and v2); 120 rows in history folders (`_Archive`, `Archive (do not use)`,
+   `_Versions`, `_page-history`, `Legacy`): 108 `superseded`, 11 blank, 1 `active` (POL-011 v1).
+   Documents print metadata in a "Document Control"/cover table ("Field | Value" or
+   "Field | Detail"), `Label: value` lines (wiki pages, minutes, back matter of agreements and
+   reports), the XLSX "About" sheet and the running header/footer; glossaries, findings and
+   related-document tables reuse the same label words deeper in the body.
+2. Tests first: `tests/unit/test_metadata_extract.py` (34), `test_metadata_reconcile.py` (35),
+   `test_reconcile_metadata_cli.py` (6), `tests/integration/test_metadata_corpus.py` (9), a
+   `--help` smoke test; builders in `tests/unit/metadata_builders.py`. Red run: 3 collection
+   errors (modules missing). First green run 73/73; three deliberate rule breaks (body labels
+   read, OCR trusted, issue date as effective date) each made tests fail. The first corpus run
+   exposed two extractor defects, fixed test-first (2 red, then green): `|`-separated label
+   lines (LTR letters) and an incomparable value counted as an internal conflict.
+3. Code: `app/ingestion/metadata.py` (candidates: `extract_metadata`, `normalize`, fixed label
+   list), `app/ingestion/reconciliation.py` (`reconcile_row`, `unavailable_row`,
+   `reconcile_reference_root`), `scripts/reconcile_metadata.py` (read-only CLI, exit 0 report /
+   2 unusable input). No new dependency; the Task 09B OCR modules are reused unchanged.
+4. Real corpus (`uv run python -m scripts.reconcile_metadata`, about 90 s): 365/365 rows
+   compared (with the local OCR transcripts; without them the 7 scans are
+   `ocr_transcript_unavailable` and 358 are compared); 364 files, none unregistered.
+
+   | Field | agree | conflict | document_conflict | document_only | registry_only | neither | unverified_ocr | not_comparable |
+   |:--|--:|--:|--:|--:|--:|--:|--:|--:|
+   | doc_id | 230 | 1 | 0 | 9 | 98 | 20 | 7 | 0 |
+   | title | 143 | 2 | 0 | 0 | 216 | 0 | 4 | 0 |
+   | version | 304 | 1 | 0 | 24 | 9 | 20 | 7 | 0 |
+   | status | 81 | 76 | 0 | 15 | 54 | 29 | 7 | 103 |
+   | effective_date | 228 | 1 | 0 | 44 | 65 | 27 | 0 | 0 |
+   | owner | 321 | 7 | 4 | 0 | 26 | 0 | 7 | 0 |
+
+   Flags: `blank_status_in_history_location` 11, `ambiguous_registry_rows` 2,
+   `active_in_history_location` 1 (POL-011 v1); no file-name version disagreed with the
+   registry or the document, and no archive-marked copy (46) is registry-`active`.
+   Examples: POL-001 v3 — registry effective date blank, document 2022-03-01 (`document_only`);
+   printed "Status: Active" vs registry `superseded` (`conflict`, 68 such rows, 67 of them in
+   history folders); XLS-ESC v4 registry ID `XLS-ESC-v4` vs printed `XLS-ESC`; seven XLSX owners
+   differ from the registry; four documents name two different owners (`document_conflict`, e.g.
+   DOP-219 v1 table "Gregory Hale" vs footer "Priya Raman"). `registry_only` means no labelled
+   candidate was found, not that the document lacks the value (wiki pages and decks print their
+   ID only in a heading or title slide, which is not read).
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -393,6 +444,11 @@ implementation, not an accuracy-passed implementation**.
 | D55 | DOCX list numbers follow Word: a counter per abstract numbering definition and level, deeper levels reset, `startOverride` restarts; numbering continues across separate lists | Matches the printed numbers in the corpus PDFs (lists continue 1–2, 3–6, …) |
 | D56 | PDF without text on any page = `DocumentParseError` "... OCR required"; image-only pages inside a text PDF, text outside the structure tree, and untagged PDFs (fallback: paragraphs per page by line spacing) are reported in `warnings`. DOCX content that is not extracted (tracked changes, content controls, text boxes, notes, comments, images, merged or nested table cells) is reported in `warnings` | Explicit failure and partial-extraction reporting; OCR is Task 09B |
 | D57 | OCR (Task 09B) accepted as restricted capability, not accuracy-passed. `recognized_only` OCR text may help locate candidate evidence only; it cannot independently support factual answers, exact citations, authoritative metadata or trusted knowledge-graph relationships. Only `source_verified` OCR spans (matching a user-reviewed reference of the same page image) are eligible evidence. Eligibility travels with every block and derived chunk; a mixed chunk takes the weakest. References, page images and transcripts stay outside Git | User decision, 2026-12-08; held-out accuracy targets failed (`docs/TASK_09B_OCR.md` §9–§11) |
+
+| D58 | Metadata candidates (Task 10) are read only from the front matter (first 20 blocks), back matter (last 10 blocks; a table counts by its first row) and running headers/footers, with a fixed label list; body text is not searched. Each candidate keeps raw value, comparison form, source location and citation eligibility. Text furniture is matched in its exact format; OCR furniture with the tolerant Task 09B reader, values never corrected | Glossaries, findings and related-document tables reuse the label words; deterministic and explainable |
+| D59 | Reconciliation outcomes per registry row and field: `agree`, `conflict`, `document_conflict`, `document_only`, `registry_only`, `neither`, `unverified_ocr`, `not_comparable`. A selection is provisional, in comparison form, with its basis (`agreement`, `document_only`, `registry_only`); conflicts, internal conflicts, incomparable values and paths with several registry rows select nothing; unverified OCR is never selected and never confirms the registry. No value becomes authoritative in Task 10 | User decisions 2 and refinements 2–5, 2026-12-08 |
+| D60 | Meaning is not assumed: a generic printed "Status" is compared with the registry lifecycle status; only an explicit "Status at Issue" is kept apart (`not_comparable`). "Issue/Issued Date" is never an effective date; a label naming both ("Effective / Issued Date") gives both fields the same value because the document states it | User decision 1(a) as refined, refinement 7 |
+| D61 | Archive/history folders, printed archive markings and file-name versions are discrepancy signals (flags), never lifecycle evidence; they fill or change no field. Every registry row is reported once with `compared`, `file_missing`, `not_structurally_valid`, `parse_failed` or `ocr_transcript_unavailable`; unavailable documents claim no field outcome | Refinements 6 and 10 |
 
 ## 5. Verification results
 
@@ -642,13 +698,25 @@ integration tests.
 | Reference clone | clean at `799585d`, `core.autocrlf=false` |
 | Remaining limitations | Section 7, item 28; `docs/TASK_09B_OCR.md` §10–§11 (accuracy targets failed; OCR text `recognized_only`; 29 references unreviewed) |
 
+### Task 10 (local verification on `feat/metadata-reconciliation`, before commit)
+
+| Check | Result |
+|:--|:--|
+| Red run | 3 collection errors (`app.ingestion.metadata` missing); later 2 failing tests for the two corpus-found defects |
+| New tests | 85: 34 extraction, 35 reconciliation, 6 whole-registry/CLI, 9 real-corpus, 1 smoke (`--help`) |
+| Rule-break check | window disabled, OCR treated as trusted, issue date mapped to effective date: 1, 2 and 2 failures respectively; files restored byte-identical |
+| `scripts.check` (Windows, uv 0.11.4) | exit 0; format, lint, types, tests PASS; **748 passed, 10 skipped** (9 API tests per D30, 1 symlink test), 2 `ocr` deselected |
+| `pytest tests/unit/ -m "not live"` | 702 passed, 1 skipped (`tests/regression/` does not exist yet) |
+| Real corpus | `scripts.reconcile_metadata` exit 0: 365/365 rows compared; without transcripts 358 compared + 7 `ocr_transcript_unavailable`; `--reference-root` missing → exit 2 |
+| Reference clone | clean at `799585d` |
+
 ## 6. Pending work
 
 | Item | When |
 |:--|:--|
 | CI access to reference data: clone upstream at `799585d` with `-c core.autocrlf=false`, or keep data-dependent tests out of default CI | Foundation |
 | User review of the 29 OCR reference transcriptions (`artifacts/ocr_reference/pages/`); only reviewed references can make OCR spans `source_verified` | User |
-| Task 10 — not yet specified | — |
+| Task 10 — commit `feat: reconcile document metadata` on `feat/metadata-reconciliation`, merge, push | On user approval |
 | Task 11 — normalize canonical text and fingerprint content (Task 09 done; plan to be revisited for the whole corpus, including OCR eligibility per D57, and approved before implementation) | Parsing/catalog — awaiting plan approval |
 | `.claude/settings.json`, `.claude/hooks/check_command.py`, `.claude/rules/evaluation.md`, `.claude/rules/frontend.md` (`ingestion.md` supplied 2026-12-07) | When supplied by the user |
 
@@ -736,6 +804,12 @@ integration tests.
     labels. Every OCR block is therefore `recognized_only` (D57) until the user reviews the 29
     reference transcriptions; the references themselves were written by Claude and are
     unreviewed. Details: `docs/TASK_09B_OCR.md` §10.
+29. Metadata extraction (Task 10) reads labelled fields only: document IDs printed only in a
+    heading (90 wiki pages) or a title slide (8 decks) are not read, so those rows report
+    `registry_only` for `doc_id`; titles are read only from labelled rows (216 `registry_only`).
+    Comparison forms are deliberately narrow (whole versions, ISO and "Month D, YYYY" dates, owner
+    name before the first comma); anything else is `not_comparable`. The 20 emails carry no
+    document metadata. No selection is authoritative; conflicts await later authority rules.
 
 ## 8. Missing implementation components
 
