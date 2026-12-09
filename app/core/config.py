@@ -68,6 +68,11 @@ class Settings(BaseSettings):
     ocr_reference_dir: Path = Field(
         Path("artifacts/ocr_reference"), validation_alias="POLICYPILOT_OCR_REFERENCE_DIR"
     )
+    # SQLite version catalog (document versions, provenance, path history, canonical text);
+    # ignored runtime state, built by ``scripts.build_catalog``.
+    catalog_path: Path = Field(
+        Path("artifacts/catalog/catalog.sqlite"), validation_alias="POLICYPILOT_CATALOG_PATH"
+    )
 
     openai_api_key: SecretStr | None = Field(None, validation_alias="OPENAI_API_KEY")
     chat_model: Identifier | None = Field(None, validation_alias="POLICYPILOT_CHAT_MODEL")

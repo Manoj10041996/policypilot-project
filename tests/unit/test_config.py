@@ -34,6 +34,7 @@ def test_defaults_need_no_credentials_or_budget() -> None:
     assert settings.reference_root == Path("p1-policypilot")
     assert settings.ocr_transcript_dir == Path("artifacts/ocr")
     assert settings.ocr_reference_dir == Path("artifacts/ocr_reference")
+    assert settings.catalog_path == Path("artifacts/catalog/catalog.sqlite")
     assert settings.openai_api_key is None
     assert settings.chat_model is None
     assert settings.embedding_model is None

@@ -19,9 +19,11 @@ row is reported exactly once; a row whose document could not be read says why (`
 instead of reporting its metadata as missing.
 """
 
+import hashlib
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Final
@@ -32,6 +34,7 @@ from app.ingestion.inventory import (
     CORPUS_RELATIVE_PATH,
     REGISTRY_RELATIVE_PATH,
     FileStatus,
+    InventoryReport,
     RegistryRecord,
     build_inventory,
     load_registry,
@@ -326,13 +329,23 @@ def _count(values: Sequence[str]) -> dict[str, int]:
     return dict(sorted(Counter(values).items()))
 
 
-def reconcile_reference_root(
+@dataclass(frozen=True)
+class ReferenceDocuments:
+    """Every corpus file and registry row of a reference root, parsed once (read-only)."""
+
+    inventory: InventoryReport
+    records: tuple[RegistryRecord, ...]
+    registry_sha256: str  # of the registry file's exact bytes
+    parsed: Mapping[str, Parsed]  # by corpus path: registry paths and every corpus file
+
+
+def load_reference_documents(
     reference_root: Path,
     *,
     transcript_dir: Path,
     reference_dir: Path | None = None,
-) -> ReconciliationReport:
-    """Reconcile every registry row with its document. Reads only; writes nothing.
+) -> ReferenceDocuments:
+    """Inventory the corpus, load the registry and parse every file once. Writes nothing.
 
     Raises ``InventoryInputError`` when the corpus or registry cannot be used, and the reference
     loader's ``ValueError`` when ``reference_dir`` holds an invalid reference transcription.
@@ -341,13 +354,14 @@ def reconcile_reference_root(
     registry_path = reference_root / REGISTRY_RELATIVE_PATH
     inventory = build_inventory(corpus, registry_path)
     records = load_registry(registry_path)
+    registry_sha256 = hashlib.sha256(registry_path.read_bytes()).hexdigest()
     references = load_references(reference_dir) if reference_dir is not None else []
     entries = {entry.path: entry for entry in inventory.entries}
-    rows_per_path = Counter(record.path for record in records)
 
     parsed: dict[str, Parsed] = {}
     scans: list[tuple[str, str, bytes]] = []
-    for path in dict.fromkeys(record.path for record in records):
+    paths = [record.path for record in records] + [entry.path for entry in inventory.entries]
+    for path in dict.fromkeys(paths):
         entry = entries.get(path)
         if entry is None:
             parsed[path] = (RowStatus.FILE_MISSING, "no corpus file at this registry path")
@@ -373,10 +387,20 @@ def reconcile_reference_root(
             else:
                 parsed[path] = (RowStatus.PARSE_FAILED, str(error))
     parsed.update(_parse_scans(scans, transcript_dir, references))
+    return ReferenceDocuments(
+        inventory=inventory, records=records, registry_sha256=registry_sha256, parsed=parsed
+    )
 
+
+def reconcile_documents(
+    documents: ReferenceDocuments, reference_root: Path
+) -> ReconciliationReport:
+    """Reconcile every registry row with its already parsed document."""
+    records = documents.records
+    rows_per_path = Counter(record.path for record in records)
     rows: list[RegistryRowResult] = []
     for record in records:
-        result = parsed[record.path]
+        result = documents.parsed[record.path]
         ambiguous = rows_per_path[record.path] > 1
         if isinstance(result, ParsedDocument):
             rows.append(
@@ -395,10 +419,27 @@ def reconcile_reference_root(
     return ReconciliationReport(
         reference_root=str(reference_root),
         registry_row_count=len(records),
-        file_count=inventory.file_count,
+        file_count=documents.inventory.file_count,
         rows_by_status=_count([row.status.value for row in rows]),
         outcomes_by_field={name: dict(sorted(c.items())) for name, c in outcomes.items()},
         flags=_count([flag.value for row in rows for flag in row.flags]),
-        unregistered_files=inventory.unregistered_files,
+        unregistered_files=documents.inventory.unregistered_files,
         rows=tuple(rows),
     )
+
+
+def reconcile_reference_root(
+    reference_root: Path,
+    *,
+    transcript_dir: Path,
+    reference_dir: Path | None = None,
+) -> ReconciliationReport:
+    """Reconcile every registry row with its document. Reads only; writes nothing.
+
+    Raises ``InventoryInputError`` when the corpus or registry cannot be used, and the reference
+    loader's ``ValueError`` when ``reference_dir`` holds an invalid reference transcription.
+    """
+    documents = load_reference_documents(
+        reference_root, transcript_dir=transcript_dir, reference_dir=reference_dir
+    )
+    return reconcile_documents(documents, reference_root)

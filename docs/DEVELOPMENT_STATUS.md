@@ -1,6 +1,6 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-08 (Task 10 — metadata extraction and registry reconciliation: commit `e6c5c32`, `--no-ff` merge `19b3c85` on `main`; post-merge `scripts.check` all 4 PASS on Windows, 748 passed, 10 skipped (9 API tests per D30, 1 symlink test), 2 `ocr` deselected; real corpus: 365/365 registry rows compared; pushed, CI run 48219104265 success. Previous: Task 09B merged `6f1d084`, CI run 48135867258 success).
+Last verified: 2026-12-08 (Task 13 — SQLite version catalog — implemented, uncommitted on `feat/version-catalog` from `main` `60b8543`: `scripts.check` all 4 PASS on Windows, 846 passed, 10 skipped, 2 `ocr` deselected; real corpus: 364/364 files and 365/365 registry rows accounted for. Previous: Task 10 — metadata extraction and registry reconciliation: commit `e6c5c32`, `--no-ff` merge `19b3c85` on `main`; post-merge `scripts.check` all 4 PASS on Windows, 748 passed, 10 skipped (9 API tests per D30, 1 symlink test), 2 `ocr` deselected; real corpus: 365/365 registry rows compared; pushed, CI run 48219104265 success. Previous: Task 09B merged `6f1d084`, CI run 48135867258 success).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -14,8 +14,11 @@ Completed so far: Tasks 01–10 (repository preparation, bootstrap, quality chec
 health endpoint, read-only source inventory, parsers for every supplied format, OCR of the 7
 scanned PDFs, read-only metadata extraction and registry reconciliation), pushed to `main`.
 Task 09B is a restricted capability: its implementation is complete but its accuracy targets
-failed (D57). No normalization, catalog, authority rules, lifecycle decisions, indexing,
-retrieval or answering exists yet; Task 11 awaits plan approval.
+failed (D57). Task 13, the SQLite version catalog (identity, provenance, path history, canonical
+text; D62–D70), is implemented on `feat/version-catalog`, uncommitted. No normalization, release
+application, authority rules, lifecycle or eligibility decisions, indexing, retrieval or
+answering exists yet; Task 11 (normalization and fingerprinting) awaits plan approval and is
+required before any retrieval indexing.
 
 ## 2. Workspace
 
@@ -383,6 +386,58 @@ authority, change releases, discrepancy resolution and lifecycle decisions are l
    candidate was found, not that the document lacks the value (wiki pages and decks print their
    ID only in a heading or title slide, which is not read).
 
+### Task 13 — SQLite version catalog (implemented; uncommitted on `feat/version-catalog`)
+
+Numbered Task 13 by the user. Task 11 (normalization and fingerprinting) remains deferred and is
+not part of this work. Plan approved by the user (2026-12-08) with twelve refinements (decisions
+D62–D70); implementation approved with Decision B confirmed: file-name email IDs stay
+candidates and unknown email versions stay unresolved (no version 1 is invented).
+
+1. Evidence checked first: Task 10 selections give 338 distinct `(doc_id, version)` keys. The
+   shared-drive "Error Resolution Policy 2022 (copy).pdf" has a document-derived identity
+   (POL-001 v3, `document_only`, 3 printed candidates) and the same bytes as the archived
+   POL-001 v3 (refinement 8). "Provisional Credit Procedure FINAL.docx" (prints DOP-211 v2) and
+   "Investigation timelines - Greg edits.docx" (prints DOP-210 v2) have bytes different from
+   the archived versions of those identities. The email IDs exist only in file names.
+2. Tests first: `tests/unit/test_catalog_identity.py` (35), `test_catalog_store.py` (30),
+   `test_build_catalog.py` (11), `tests/regression/test_version_identity.py` (8),
+   `tests/integration/test_catalog_corpus.py` (13), a `--help` smoke test and a settings default
+   test; builders in `tests/unit/catalog_builders.py`. Red run: 5 collection errors (modules
+   missing) and 2 failures (smoke, settings default).
+3. Code: `app/storage/catalog_models.py` (records, enums, `version_key`),
+   `app/storage/catalog.py` (schema, constraints, append-only triggers, transactions, hash-checked
+   reads), `app/ingestion/identity.py` (file identity, field combination, provisional
+   classification), `app/ingestion/catalog_build.py` (pure baseline plan, writer, safe
+   publication, accounting summary), `scripts/build_catalog.py` (CLI, exit 0/2/3), setting
+   `POLICYPILOT_CATALOG_PATH`. `app/ingestion/reconciliation.py` was split into
+   `load_reference_documents` and `reconcile_documents` (behaviour unchanged; unregistered files
+   are now parsed too, so their text can be kept). No new dependency (standard `sqlite3`,
+   SQLite 3.50.4, `STRICT` tables).
+4. Real corpus (`uv run python -m scripts.build_catalog`, about 90 s, catalog about 36 MB): 364
+   files, all parsed (with the local OCR transcripts); identity status: 338 resolved, 4
+   collision, 21 unresolved, 1 ambiguous path. 365 registry rows: 338 resolved, 4 collision, 21
+   unresolved, 2 ambiguous path, 0 file unavailable. 338 versions: 218 confirmed, 118
+   provisional, 2 collision (DOP-210@v2, DOP-211@v2, blocked); 336 `undetermined`, 2
+   `blocked_identity_collision`; 7 with `recognized_only` OCR text. Authority tiers: policy 26,
+   procedure 83, job aid 7, wiki/FAQ/email 90, unclassified 132. 362 distinct texts (two
+   identical-content pairs stored once). Issues: 4 identity collisions, 1 ambiguous registry
+   rows (Approval Authority Matrix), 21 unresolved identities (20 emails without a version;
+   Disputes Escalation Matrix (v4): registry `XLS-ESC-v4` vs printed `XLS-ESC`). A second build
+   reported `unchanged` and left the file byte-identical.
+5. Schema extension (approval condition 5): history tables refuse `DELETE` and rewrites of
+   identities and texts, but SQLite cannot change a `CHECK` in place, so future lifecycle and
+   release tasks extend the schema with a versioned migration: bump `PRAGMA user_version`; add
+   tables or nullable columns where possible; widen a `CHECK` only by rebuilding that table in
+   one transaction (foreign keys off, `CREATE` new table, `INSERT ... SELECT *`, `DROP`, rename,
+   recreate its triggers, `foreign_key_check`), on a copy, published only after integrity checks
+   and a before/after evidence comparison. Probe on a scratch copy of the real catalog
+   (widening `retrieval_eligibility` with a new value, `user_version` 2): all seven evidence
+   tables identical by row count and content hash, `foreign_key_check` empty, `integrity_check`
+   ok, the three `document_versions` triggers restored, `DELETE` still refused. The guards do not
+   block a deliberate `DROP TABLE`; protection against that rests on this procedure and on the
+   build's refusal to replace a recorded baseline. `VersionCatalog.open` refuses any other
+   schema version until a migration exists.
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -449,6 +504,15 @@ authority, change releases, discrepancy resolution and lifecycle decisions are l
 | D59 | Reconciliation outcomes per registry row and field: `agree`, `conflict`, `document_conflict`, `document_only`, `registry_only`, `neither`, `unverified_ocr`, `not_comparable`. A selection is provisional, in comparison form, with its basis (`agreement`, `document_only`, `registry_only`); conflicts, internal conflicts, incomparable values and paths with several registry rows select nothing; unverified OCR is never selected and never confirms the registry. No value becomes authoritative in Task 10 | User decisions 2 and refinements 2–5, 2026-12-08 |
 | D60 | Meaning is not assumed: a generic printed "Status" is compared with the registry lifecycle status; only an explicit "Status at Issue" is kept apart (`not_comparable`). "Issue/Issued Date" is never an effective date; a label naming both ("Effective / Issued Date") gives both fields the same value because the document states it | User decision 1(a) as refined, refinement 7 |
 | D61 | Archive/history folders, printed archive markings and file-name versions are discrepancy signals (flags), never lifecycle evidence; they fill or change no field. Every registry row is reported once with `compared`, `file_missing`, `not_structurally_valid`, `parse_failed` or `ocr_transcript_unavailable`; unavailable documents claim no field outcome | Refinements 6 and 10 |
+| D62 | Version catalog: one SQLite file at `POLICYPILOT_CATALOG_PATH` (default `artifacts/catalog/catalog.sqlite`, Git-ignored), standard `sqlite3`, `STRICT` tables, foreign keys on, `PRAGMA user_version` = 1. Nine tables: `ingestion_events`, `source_texts`, `source_files`, `registry_rows`, `document_versions`, `version_fields`, `path_mappings`, `identity_issues`, `lineage_links` | Approved plan; architecture "Metadata Catalog (SQLite)" and "Versioned Source Text" |
+| D63 | Identity key `{doc_id}@v{version}`, only from Task 10 selections (never file-name versions, never unverified OCR). Files without complete evidence stay `unresolved` with their candidates and canonical text. Emails: `EML-NNN` from the file name is a doc-ID candidate (basis `email_filename_convention`) only for `email/YYYY-MM/EML-NNN <subject>.eml` and only when registry and document give no ID; no version is assigned | User refinements 2, 4, 8 |
+| D64 | Same key and same bytes at several paths = one version with several locations. Same key with different bytes = collision: the version is `blocked_identity_collision`, the baseline selects no canonical text, every claimant file, text and Task 10 record is kept with an issue per claimant. Existing versions are never overwritten: later conflicting content moves the version into collision but keeps its text and metadata | Refinement 5 |
+| D65 | Path mappings are separate from validity: closing a mapping (`replaced_at_path`, `removed_from_path`) never changes a version's status, validity or lineage. Validity is half-open `[valid_from, valid_to)`; `valid_from` = combined effective date; `valid_to` is never inferred (empty); status is never defaulted | Refinement 6; ingestion rules §5 |
+| D66 | Retrieval eligibility has only `undetermined` and `blocked_identity_collision` (database CHECK); unknown validity cannot make a version eligible. Lifecycle rules and Task 11 normalization/fingerprinting must exist before retrieval indexing | Refinements 7, 12 |
+| D67 | A version's metadata combines all its registry rows: any `conflict`/`document_conflict`, or different selections → `disputed`; one value → `confirmed` if any row agreed, else `provisional`; none → `unknown`. Evidence per row keeps the Task 10 outcome, basis, comparison form and the raw registry value. Selected values are Task 10 comparison forms (titles, owners, statuses case-folded); `source_system` is the raw registry value | Refinement 4 |
+| D68 | Provisional classification from a fixed doc-ID prefix table: document type plus authority tier (POL policy; CPS-SOP, DOP procedure; JA job aid; WI, PAGE, FAQ, EML wiki/FAQ/email; all others `unclassified`; no prefix maps to "standard"). A label only, never used to resolve conflicts | Refinement 1; architecture authority order |
+| D69 | `emitted_at` is kept as supplied and is empty when unknown (the baseline states none); `recorded_at` is the catalog's own UTC time; baseline `published_at` is empty | Refinement 3 |
+| D70 | Safety: history is append-only (triggers refuse deletes and identity/text rewrites; only closing an open mapping and moving a version into collision are allowed). A build writes a temporary copy, checks SQLite integrity, foreign keys and every text hash, then atomically replaces the catalog. Same baseline (input and plan digests) → `unchanged`, nothing written; different baseline → refused (exit 3); any failure leaves the previous catalog byte-identical. Canonical text is stored once per (source SHA-256, parser, parser version) with its weakest citation eligibility; OCR provenance stays in the stored parsed document | Refinements 9, 10 |
 
 ## 5. Verification results
 
@@ -726,12 +790,27 @@ integration tests.
 | Reference clone | clean at `799585d`, `core.autocrlf=false` |
 | Remaining limitations | Section 7, item 29; real-corpus metadata tests run only locally (section 6, CI access to reference data) |
 
+### Task 13 (local verification on `feat/version-catalog`, before commit)
+
+| Check | Result |
+|:--|:--|
+| Red run | 5 collection errors (`app.storage`, `app.ingestion.identity`, `app.ingestion.catalog_build`, `scripts.build_catalog` missing); `test_build_catalog_command_starts_and_prints_help` and `test_defaults_need_no_credentials_or_budget` failed |
+| New tests | 98 (35 identity, 30 store, 11 build/CLI, 8 regression, 13 real-corpus, 1 smoke) plus 1 settings assertion; 748 → 846 passed |
+| Rule-break check | collisions ignored (7 errors), email version 1 assumed (3 failures), existing version silently kept on other content (1), field conflicts ignored (1), old path mapping not closed (1); files restored byte-identical |
+| `pytest tests/unit tests/regression` (new modules) | 125 passed |
+| `pytest tests/integration/test_catalog_corpus.py` | 13 passed in 129 s |
+| `scripts.check` (Windows, uv 0.11.4) | exit 0; format, lint, types, tests PASS; **846 passed, 10 skipped** (9 API tests per D30, 1 symlink test), 2 `ocr` deselected, 1 third-party deprecation warning |
+| Real corpus CLI | `scripts.build_catalog` exit 0 in 91 s (`created`); second run exit 0 (`unchanged`), file SHA-256 identical; catalog `integrity_check` ok, `user_version` 1 |
+| Reference clone | clean at `799585d` |
+
 ## 6. Pending work
 
 | Item | When |
 |:--|:--|
 | CI access to reference data: clone upstream at `799585d` with `-c core.autocrlf=false`, or keep data-dependent tests out of default CI | Foundation |
 | User review of the 29 OCR reference transcriptions (`artifacts/ocr_reference/pages/`); only reviewed references can make OCR spans `source_verified` | User |
+| Task 13 — commit `feat: persist document versions and provenance` on `feat/version-catalog`, merge, push | On user approval |
+| Identity collisions DOP-210@v2 and DOP-211@v2 (edited legacy copies) and the unresolved records (20 emails without a version, XLS-ESC v4 ID conflict, Approval Authority Matrix with two registry rows) need a user or authority decision, or release semantics | User / later tasks |
 | Task 11 — normalize canonical text and fingerprint content (Task 09 done; plan to be revisited for the whole corpus, including OCR eligibility per D57, and approved before implementation) | Parsing/catalog — awaiting plan approval |
 | `.claude/settings.json`, `.claude/hooks/check_command.py`, `.claude/rules/evaluation.md`, `.claude/rules/frontend.md` (`ingestion.md` supplied 2026-12-07) | When supplied by the user |
 
@@ -826,6 +905,35 @@ integration tests.
     name before the first comma); anything else is `not_comparable`. The 20 emails carry no
     document metadata. No selection is authoritative; conflicts await later authority rules.
 
+30. Version catalog: DOP-210@v2 and DOP-211@v2 are blocked as identity collisions, including the
+    archived official copies, because edited shared-drive copies print the same identity. The
+    release-02 DELETE of "Provisional Credit Procedure FINAL.docx" may later remove one claimant;
+    clearing a collision needs release application or an explicit decision (not implemented).
+31. Version metadata is combined over every location of a version, including unofficial copies:
+    POL-001@v3 `status` and `source_system` are `disputed` partly because of its shared-drive
+    copy. Over 338 versions: status 80 confirmed, 69 provisional, 76 disputed, 113 unknown;
+    effective date 226 confirmed, 105 provisional, 7 unknown. Selected values are Task 10
+    comparison forms (case-folded titles, owners, statuses); raw values are in the evidence.
+32. The catalog refuses a different baseline rather than migrating: any change to the corpus,
+    registry, parsers or OCR transcripts requires building into a new catalog path. There is no
+    schema migration yet (`user_version` 1). The build takes about 90 s; the file is about 36 MB.
+33. No snapshot or publication date is supplied, so baseline `emitted_at` and `published_at` are
+    empty; corpus availability dates are unknown until releases are applied.
+34. The provisional classification covers known prefixes only (132 versions `unclassified`, no
+    "standard" tier); it is not used for conflict resolution.
+35. Real-corpus catalog tests (13, about 130 s) run only locally; CI has no reference corpus.
+36. Email identities (Decision B, confirmed): the 20 emails carry `EML-NNN` only as a file-name
+    candidate (`email_filename_convention`); no registry, document or documented convention gives
+    a version, so they have no `(doc_id, version)` key and cannot be cited as versions until
+    evidence or a user decision supplies one. Their canonical text is stored.
+37. Authority is provisional (D68): a fixed prefix label that nothing uses for conflict
+    resolution; authority rules are a later task.
+38. Normalization and fingerprinting (Task 11) are deferred and required before any retrieval
+    indexing; the catalog stores only exact canonical text.
+39. No schema migration exists yet (`user_version` 1); the extension procedure is documented
+    (Task 13 item 5) but not implemented; the append-only triggers do not stop a deliberate
+    `DROP TABLE`.
+
 ## 8. Missing implementation components
 
 | Component | Target | Phase |
@@ -833,7 +941,7 @@ integration tests.
 | Remaining test suites | `tests/integration`, `regression`, `end_to_end` | Foundation onward |
 | Claude Code settings, rules, hook | `.claude/` | Deferred; user-supplied |
 | Evaluation skeleton | `app/evaluation/`, `scripts/run_evaluation.py` | Foundation |
-| Normalization/fingerprinting and the metadata catalog (all formats parse; OCR text restricted per D57) | `app/ingestion/`, `app/storage/` | Parsing/catalog |
+| Normalization/fingerprinting (required before retrieval indexing; the version catalog exists, D62–D70) | `app/ingestion/` | Parsing/catalog |
 | Lifecycle and version eligibility | `app/lifecycle/` | Parsing/catalog |
 | Pinecone LightRAG adapter, Neo4j | `app/storage/`, `compose.yaml` | Storage compatibility |
 | Indexing and retrieval | `app/retrieval/`, `app/knowledge_graph/`, `scripts/ingest.py` | Indexing/retrieval |
