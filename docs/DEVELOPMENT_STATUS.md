@@ -529,6 +529,197 @@ Pinecone call, no indexing or retrieval, no Neo4j wiring. Full contract and risk
 6. Not in this task: the real adapter (Pinecone SDK, namespaces, dimensions, scores, deletion,
    restart, version isolation), the Neo4j graph adapter, KV/status storage tests, indexing.
 
+### Task 17 — Pinecone vector storage adapter (branch `feat/pinecone-vector-storage`; offline and live verification complete; **not yet committed**)
+
+Plan and design refinements approved by the user (2026-12-09); decisions D87–D98. Offline
+implementation is done and verified; the seven live smoke tests then passed on the one permanent
+index `policypilot` (items 10–14; the target was revised on 2026-12-09 from a temporary 8-dimension
+index). Full contract: `docs/PINECONE_ADAPTER_CONTRACT.md`.
+
+1. Dependency: `pinecone==10.3.0` (no extras): six new packages (`pinecone`, `h2`, `hpack`,
+   `hyperframe`, `msgspec`, `orjson`), about 160 lines of `uv.lock`. `lightrag-hku==1.5.8` retained.
+2. Investigation: LightRAG's deferred-embedding backends (Qdrant/Nano/FAISS) define the contract
+   (buffered upsert/delete, flush on `index_done_callback`, read-your-writes, abort hooks, inclusive
+   cosine threshold, strict reads). Pinecone SDK 10.3.0: `upsert` reports `lsn_committed`, `query`
+   reports `lsn_reconciled`, `fetch` reports neither, and `delete()` returns `None`: Pinecone's
+   data-freshness guide says deletes return the LSN header too, so the SDK discards it and offers no
+   public way to read it (only the private `index._http` or raw REST); a barrier write is used instead
+   (design review after the offline acceptance; hybrid option left for a decision after the live
+   diagnostic).
+3. Code: `app/storage/pinecone_layout.py` (pure rules), `app/storage/pinecone_index.py` (client
+   interface and SDK wrapper; the only SDK importer), `app/storage/pinecone_vector.py` (adapter plus
+   the Task 16 registration helpers; the skeleton and `PineconeAdapterNotImplementedError` are gone),
+   `app/core/config.py` (`PINECONE_CLOUD`, `PINECONE_REGION`), `.env.example`.
+4. Tests (written first; the pure-layout tests failed on import before the module existed), 364 in
+   eight Pinecone files: `test_pinecone_layout.py` 90, `test_pinecone_index.py` 24 (SDK wrapper,
+   stub SDK objects and the SDK's real exception classes), `test_pinecone_vector.py` 78 (adapter
+   against `tests/unit/pinecone_fake.py`, an in-memory index with eventual consistency, LSNs, filters
+   and failure injection; shared `pinecone_harness.py`), `test_pinecone_registration.py` 35,
+   `test_pinecone_lightrag_recovery.py` 1 (real LightRAG pipeline), `test_pinecone_live_cleanup.py` 14,
+   `test_pinecone_smoke_support.py` 109 (gates, synthetic vectors, exact-six guard, session) and
+   `test_pinecone_production_boundaries.py` 13 (static scans of `app/`), plus new `test_config.py`
+   cases and shared helpers `async_helpers.py` and `lightrag_registry_fixture.py`. Mutation checks
+   (24 deliberate bugs in total, 11 of them on the smoke guard, session, gate and reserved-name rule)
+   were all caught, after tests were added for the two that first survived. All Pinecone test files
+   also pass in reverse order.
+5. Verification (Windows, uv 0.11.4): `uv lock --check` exit 0; `uv sync --locked` exit 0;
+   `pytest test_pinecone_vector.py test_pinecone_registration.py -v` passed; `scripts.check` all 4
+   PASS, **1331 passed, 10 skipped, 14 deselected** (6 earlier, 7 live smoke tests and 1 live
+   diagnostic).
+6. Live smoke test (`tests/integration/test_pinecone_live.py`, 7 tests): written, then run only after
+   separate approval, the index being ready and tagged, the key in `.env` and the shell gate (items
+   10–13). The private delete-LSN diagnostic (1 test, separate file) was **not run** and stays
+   unapproved (item 14). An earlier request to run the smoke test during this task was correctly
+   refused by the permission system.
+7. Design review after the offline acceptance (2026-12-09): the barrier is written after the deletes
+   in the same namespace and every operation handles it (tests); LightRAG recovery was verified in
+   source and by test: vectors are flushed before PROCESSED, a PROCESSING document is resumed
+   automatically, a FAILED one is **not** retried automatically (the earlier claim that a failed
+   batch is re-run on the next run was corrected); live cleanup runs in a `finally` fixture and
+   touches only generated `smoke<8 hex>` namespaces.
+8. Revision around one permanent index (user approval 2026-12-09, the account allows one index):
+   provisional configuration `policypilot`, dense, cosine, serverless AWS `us-east-1`, deletion
+   protection, `text-embedding-3-large` at 1024 (provisional at that time; final in item 10);
+   workspaces starting `smoke` are reserved and refused for application data
+   (class-level switch off by default, scanned in `app/`); the live test uses deterministic
+   1024-dimension synthetic vectors (no provider), an exact-six-namespace guard on every write, query,
+   delete and cleanup call, a `smoke_session` whose cleanup always runs and is verified, and
+   namespace/count comparison as a supplementary check only; no code can create, delete or
+   reconfigure the index from the smoke test; the production adapter keeps the public-SDK barrier and
+   has no private-SDK dependency; `docs/EMBEDDING_MODEL_EVALUATION_PLAN.md` is a draft (not executed,
+   and not reconciled because `.claude/rules/evaluation.md` is missing).
+9. Assumptions that had to be confirmed live (LSN headers on a dense serverless index; delete by
+   metadata filter; `pp_reserved == False` filter semantics; barrier ordering; 404 on deleting a
+   missing namespace; the `IndexModel` accessors) are assessed in item 12 against the passing tests.
+
+10. **Final permanent index (2026-12-09).** `policypilot` was created, with the user's approval, with
+    the pinned SDK (`pinecone==10.3.0`, `Pinecone.create_index`, legacy dense path so that the backend field is the
+    reserved `_values` of a classic Vectors API index, not a document-schema index): dense, 1024
+    dimensions, cosine, serverless AWS `us-east-1`, on-demand read capacity, deletion protection
+    enabled, no integrated embedding, tags `policypilot_embedding_model=text-embedding-3-large` and
+    `policypilot_embedding_dim=1024`. It was the only index in the account. Describe and stats calls
+    confirmed `Ready`, the configuration, the tags and an empty namespace list. The model is the
+    user's engineering selection after the inconclusive embedding evaluation (candidate A, vectors
+    requested from OpenAI with `dimensions=1024`; recorded on `feat/embedding-eval-infrastructure`).
+    `PINECONE_INDEX_NAME=policypilot` and `POLICYPILOT_EMBEDDING_MODEL=text-embedding-3-large` are set
+    in the local `.env`; no vectors were uploaded and OpenAI was not called by the live tests.
+11. **Offline gate before the live run, and its two failures.** `scripts.check` first ran with the
+    real credentials in `.env` and failed two tests that had passed before
+    (`test_the_gate_refuses_without_a_key_or_with_another_index`,
+    `test_initialize_requires_an_explicit_index_name`). Root cause: importing `lightrag.base`
+    (reached by `pinecone_smoke` and `pinecone_vector`) runs `load_dotenv(".env", override=False)` in
+    the working directory and copies every real `.env` value into `os.environ` at import time;
+    `Settings(_env_file=None)` disables only pydantic's dotenv source, not the environment source;
+    `env_ignore_empty=True` hid the problem while the values were empty. Fix (tests only, assertions
+    unchanged): both tests use the existing `isolated_settings_env` fixture. They pass with the
+    populated `.env` and with a working directory that has no `.env`. Second finding: the strict
+    settings loader rejects unknown `POLICYPILOT_*` variables, so the gate
+    `POLICYPILOT_PINECONE_LIVE_SMOKE` made all seven live tests error in fixture setup (no Pinecone
+    request was made). The gate is now **`PINECONE_LIVE_SMOKE=task17`** in the test support code, tests
+    and documents, with a test that the name cannot use that prefix and that the old name opens
+    nothing.
+12. **Live results.** Run 1 (gate renamed): 6 passed, 1 failed. The failing assertion in
+    `test_relation_deletion_by_filter_is_confirmed_for_all_matches` queried the two surviving
+    relations with the fixed probe vector `[1, 0, …]`; its cosine with the synthetic vectors is +0.0855
+    and −0.0237, below the inclusive `cosine_better_than_threshold` of 0.2, so the adapter correctly
+    returned nothing. The deletion assertions before it had passed (10 matches before, none after).
+    This was a test-design error, not an adapter defect. Fix (tests only, threshold and deletion
+    assertions unchanged): after the deletion, all 10 Acme relations are absent and both survivors are
+    present, by exact ID (`get_by_ids_strict`) with the expected `src_id`/`tgt_id`, and each survivor
+    is retrieved by querying with its own synthetic vector. Run 2: **7 passed** in 17 s. The
+    pytest output reports no API request counts. Taken together the passing tests show that, on this
+    index: the index validation and `IndexModel` accessors work; the upsert and query LSN
+    bookkeeping that the adapter requires (it refuses to claim success without it) works; delete by
+    metadata filter with the `pp_reserved` live filter works; the barrier orders after the deletes and
+    is hidden from results; namespaces are isolated; drop is scoped; and a new client sees flushed data
+    while a crash loses only the buffer. Not individually asserted by the test output: the 404 on
+    deleting a missing namespace, and whether Pinecone returns the LSN header on delete (item 14).
+13. **Cleanup and index state.** The session cleanup always runs, deletes only the six generated
+    `smoke<8 hex>` namespaces, verifies by listing, and fails the run otherwise; no failure was
+    reported. Independently, before and after both runs the index was `Ready`, dense, 1024, cosine,
+    deletion protection enabled, tags unchanged, same host, **0 vectors and no namespaces**. The
+    index was never created, deleted or reconfigured by the tests. The gate was set only in the
+    environment of the run command and is unset afterwards.
+14. **Remaining limitations.** The private delete-LSN diagnostic
+    (`test_pinecone_delete_lsn_diagnostic.py`) is deferred and unapproved; it would also need its
+    gate renamed, because `POLICYPILOT_PINECONE_DELETE_LSN_DIAGNOSTIC` has the same prefix problem as
+    the smoke gate. The production adapter keeps the public-SDK barrier and has no private-SDK
+    dependency (D97). The smoke test used synthetic vectors, so retrieval quality, real embeddings,
+    LightRAG indexing at scale, graph storage and `Pinecone` cost and rate behaviour under bulk load
+    are not verified. Namespace and count comparisons are supplementary (eventually consistent).
+    `lightrag` loads the working directory's `.env` into the process environment whenever it is
+    imported, which production code may want to account for (not changed here). Verification:
+    `scripts.check` 1332 passed, 10 skipped, 14 deselected, format, lint, types and tests PASS.
+
+### Embedding model evaluation (branch `feat/embedding-eval-infrastructure`, worktree `C:\policypilot-embedding-eval`; commits `e462944`, `772dd60`; not merged, not pushed)
+
+Experiment `5ac1b7964b465e7d` (frozen split 83 development / 34 held-out questions; plan in
+`docs/EMBEDDING_MODEL_EVALUATION_PLAN.md`). Every figure below is read from artifacts under
+`artifacts/embedding_eval/experiments/5ac1b7964b465e7d/` (`development_report/`, `confirmation/`,
+`spend.jsonl`, `frozen_selection.json`) and from the stage previews, not from memory.
+
+1. **Runs, in order.** Availability check (accepted, $0.0000069). First development run: stopped at
+   the pre-registered derivation gate (large: min cosine 0.999975, norm error 3.38e-04, 1 ranking
+   mismatch against a limit of 0); no scoring; $0.11121864 spent, 3,955 native large vectors cached.
+   Plan revision 2 (user approval): candidate A requested directly with `dimensions=1024`; thresholds
+   and candidates unchanged; approval `dev-rev2-20261209T155820Z`. Second development run completed
+   (run `fe1060e3ca75`): 81 requests, 1,702,024 tokens, $0.12715504 (equal to the nominal estimate,
+   no retries); the 3,955 native large vectors were reused and no earlier request was repeated; the
+   first run had embedded almost nothing for the small model (3 synthetic vectors per identity).
+2. **Derivation validation (20 samples).** Large: min cosine 0.999975, norm error 3.38e-04, 1 ranking
+   mismatch, **failed** (reported, not hidden; candidate A is scored from direct API vectors).
+   Small: 0.999996, 4.51e-04, 0 mismatches, passed (candidate B scored from locally derived vectors;
+   its direct-request fallback was approved and not used).
+3. **Development results** (n = 70 evaluable questions; Recall@10 / MRR@20 / nDCG@10 / version
+   confusion@10): A large-1024 direct 0.614 / 0.393 / 0.338 / 0.074; B small-1024 derived 0.600 / 0.396
+   / 0.339 / 0.066; C large-3072 0.614 / 0.410 / 0.354 / 0.071; D small-1536 0.614 / 0.391 / 0.340 /
+   0.073. Paired Recall@10 differences (95% bootstrap, 1,000 resamples, seed 20261209, percentage
+   points): B−A −1.4 [−10.0, +8.6]; C−A 0.0 [0.0, 0.0]; D−B +1.4 [0.0, +4.3]. Every Recall@20 is below
+   0.85 (A 0.714), so embeddings alone are weak. The decision rule's verdict is **inconclusive**.
+4. **Sensitivity.** Fully matched questions (n = 66): Recall@10 A 0.606, B 0.591, C 0.606, D 0.606;
+   B−A −1.5 [−12.1, +9.1]. Exact and exact-plus-whitespace labels (n = 51): A 0.569, B 0.510, C 0.569,
+   D 0.529; B−A −5.9 [−17.6, +5.9]. Strict labels (n = 69): A 0.580, B 0.565, C 0.565, D 0.580. No
+   interval excludes zero.
+5. **Selection (user decision, 2026-12-09).** Candidate A (`text-embedding-3-large`, 1024 dimensions
+   requested directly, cosine) was selected as an **explicit engineering decision**, not as a result:
+   there is **no statistically significant superiority over small**. Frozen with
+   `frozen_selection.json` (execution hash `fec7256f…`, generation `direct`).
+6. **Held-out confirmation (once, candidate A only; approval `conf-20261209T160706Z`).** 30 evaluable
+   held-out questions (34 total; 2 unanswerable and 2 version-absent excluded), 1 request with 30
+   question strings and 679 tokens, nothing else sent, cached direct chunk vectors reused (none
+   re-embedded). Recall@10 0.667 (95% bootstrap [50.0, 83.3] points), Recall@20 0.767, MRR@20 0.317,
+   nDCG@10 0.310, version confusion@10 0.067, document hit@10 0.900, version hit@10 0.800. Fully
+   matched (n = 26): Recall@10 0.615, MRR@20 0.311, nDCG@10 0.289, confusion@10 0.058. The pre-registered
+   criterion (a held-out Recall@10 more than 10 points below development triggers an investigation) is
+   **satisfied**: held-out 0.667 versus development 0.614 (+5.2 points), `investigate` false. The claim
+   is absolute for this configuration, not a model comparison.
+7. **Cost.** Confirmation $0.00008827 (stage cap $0.01). Cumulative **$0.23846885** of the $1.00 cap
+   (availability $0.0000069 + first development $0.11121864 + second development $0.12715504 +
+   confirmation $0.00008827). Spend ledger and journal are the original ones.
+8. **Experiment identity.** `direct_models` and `direct_fallback_models` are outside `config_hash` so
+   the identity, ledger and cache stay the same. They are still bound: the approval carries
+   `execution_config_hash` (refused on mismatch), the manifest and freeze record it and the
+   per-candidate generation, and confirmation refuses a changed execution configuration (tests in
+   `test_execution_config.py`, `test_direct_requests.py`).
+9. **Verification.** `scripts.check` on `772dd60`: 1347 passed, 69 skipped, 6 deselected; format, lint,
+   types and tests PASS. The second development run executed with the revision uncommitted (its
+   manifest records `git_dirty: true`); confirmation ran from the clean committed tree. Nothing was
+   merged or pushed, and Pinecone was not accessed.
+10. **Limitations.** Small samples (70 development, 30 held-out questions; wide intervals; the
+    held-out run is now spent and is not an independent set for later tuning); labels exist only where a
+    quote matched the baseline text (19 development matches are markup-tier); the chunker is
+    provisional and retrieval is embedding-only (no graph, keyword or temporal filter); the
+    development run was not repeated and provider embeddings can vary between calls; the first
+    development run's cost is included above; `recognized_only` OCR text and gold were not sent; the
+    held-out exact-only subset (n = 23) was not computed by the confirmation stage; the hidden
+    evaluation set may differ from the public one.
+11. **Final Pinecone configuration (proposed, not applied).** Existing index `policypilot`: dense,
+    cosine, serverless AWS `us-east-1`, deletion protection on, 1024 dimensions, tagged
+    `policypilot_embedding_model=text-embedding-3-large` and `policypilot_embedding_dim=1024`;
+    vectors requested from OpenAI `text-embedding-3-large` with `dimensions=1024` (not truncated
+    locally); `POLICYPILOT_EMBEDDING_MODEL=text-embedding-3-large`. The index tags, the Pinecone
+    smoke test and any indexing remain pending separate approval. *(Superseded after this section was written: the index was created and the seven live smoke tests passed; see Task 17, items 10–13.)*
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -620,6 +811,26 @@ Pinecone call, no indexing or retrieval, no Neo4j wiring. Full contract and risk
 | D84 | LightRAG is pinned to the stable `lightrag-hku==1.5.8` with no extras; the Pinecone adapter is registered only through `register_pinecone_adapter()`, which edits `STORAGES`, `STORAGE_IMPLEMENTATIONS["VECTOR_STORAGE"]["implementations"]` and `STORAGE_ENV_REQUIREMENTS` in place, never reassigns them, refuses conflicts and rolls back on failure | Task 16; CLAUDE.md §2 |
 | D85 | The adapter is a contract skeleton: data operations raise `PineconeAdapterNotImplementedError`, no in-memory fake, `initialize`/`finalize` no-ops; it must not be enabled for production indexing or retrieval until the real adapter replaces it | Task 16 approval conditions |
 | D86 | The credential stays `PINECONE_API_KEY` in `Settings`; it is exported to `os.environ` only for LightRAG's check, and the adapter rejects empty or blank values because LightRAG tests only that the variable exists | Task 16; LightRAG 1.5.8 `check_storage_env_vars` |
+| D87 | The adapter uses an EXISTING dense cosine serverless index (now exactly one, `policypilot`, D94) and never creates, recreates or deletes an index (the client interface has no such call); model identity is bound by two index tags (`policypilot_embedding_model`, `policypilot_embedding_dim`), because a dimension alone cannot tell models apart | Task 17 design refinement 1 |
+| D88 | Pinecone namespace = `<workspace>.<chunks\|entities\|relationships>` (no `.` allowed in either part, so no collisions); workspace isolation separates corpora or snapshots and does not replace document-version eligibility, which stays with the lifecycle and retrieval layers; metadata and provenance declared by LightRAG are preserved; nothing is deleted on supersession | Task 17 design refinement 2 |
+| D89 | Writes are buffered and flushed on `index_done_callback`/`finalize` under one lock; last operation per id wins; embeddings are cached on pending operations; a failed flush keeps every operation and raises `PineconeFlushError` (a `ReferencesIntactFlushError`); bounded timeouts and retries on transient errors only; no journal or extra store | Task 17 refinements 3 and 6; LightRAG 1.5.8 contract |
+| D90 | Deletion consistency uses a reserved barrier record: its upsert LSN orders after all earlier writes in the namespace (the SDK's `delete()` returns `None` although the API returns the LSN header; reading it needs a private SDK path or raw REST, left as a pending decision); the flush waits (bounded) for `lsn_reconciled` to reach it, then proves deletion with an existence query for all matches; no LSN or no catch-up raises `PineconeConsistencyError`; a single absent fetch is never treated as proof | Task 17 refinement 5; Pinecone SDK 10.3.0 |
+| D91 | Scores are cosine similarity returned as `distance`; `cosine_better_than_threshold` is inclusive, required and read from `vector_db_storage_cls_kwargs`; vectors and metadata are validated and never truncated or silently altered; zero vectors are rejected | Task 17 refinement 4 |
+| D92 | `get_exact_count` raises `StorageCapabilityError` (Pinecone cannot be exact); read errors raise instead of reading as misses; `is_empty` is `True` only after a successful empty read; `drop` empties only its own namespace and reports failure as an error result | Task 17 refinement 5; LightRAG contract |
+| D93 | `PINECONE_CLOUD` and `PINECONE_REGION` are validated settings for approved provisioning only; the adapter does not read them | Task 17 refinement 7 |
+| D94 | One permanent index `policypilot` (dense, cosine, serverless AWS `us-east-1`, deletion protection, 1024 dimensions). The model `text-embedding-3-large` at 1024 was provisional and is now final (user's engineering selection after the evaluation; the index was created and verified, item 10); the dimension is irreversible, the model tag is not. Application data and smoke tests share the index and are separated by namespaces | User approval 2026-12-09 |
+| D95 | Workspace names starting `smoke` (any case) are reserved for the live smoke test: `physical_namespace` refuses them unless `allow_reserved` is set, the adapter's class-level `allow_smoke_workspaces` is off by default, application code never sets it and a test scans `app/` | User requirement 5 |
+| D96 | The live smoke test requires the shell gate `PINECONE_LIVE_SMOKE=task17`, uses only synthetic vectors, and addresses only the exact six namespaces of two generated `smoke<8 hex>` workspaces through guarded surfaces that raise before any request; cleanup always runs, deletes only those six, verifies and fails loudly; non-smoke namespace and count comparison is supplementary, not proof; no operation can create, delete or reconfigure the index | User requirements 2–4, 6–8 |
+| D97 | The production adapter keeps the public-SDK barrier and has no private-SDK dependency (scanned); the private delete-LSN diagnostic is a separate file, unapproved for execution, behind a second gate | User requirements 9–10 |
+| D98 | The embedding-model evaluation plan was a DRAFT in `docs/EMBEDDING_MODEL_EVALUATION_PLAN.md`; it was reconciled with `.claude/rules/evaluation.md` and executed on `feat/embedding-eval-infrastructure` (results and D99–D102 are recorded there; those numbers are reserved) | User requirement 11; CLAUDE.md section 8 |
+| D99 | Candidate A (`text-embedding-3-large`, 1024 dimensions, requested directly, cosine) is selected as an explicit engineering decision after an inconclusive development comparison; no statistical superiority over small is claimed | User decision (2026-12-09); development run `fe1060e3ca75` |
+| D100 | Large at 1024 is requested directly from the API because its derivation check failed (1 ranking mismatch, limit 0); thresholds and candidates were not changed; small stays derived, its direct fallback was approved and unused | User approval of plan revision 2 |
+| D101 | `direct_models` and `direct_fallback_models` stay outside `config_hash` (identity, ledger and cache preserved) and are bound by `execution_config_hash` in the approval, the manifest and the frozen selection | User requirement; commit `772dd60` |
+| D102 | Held-out confirmation was run once for candidate A: Recall@10 0.667 on 30 questions, criterion satisfied, cost $0.00008827; the held-out split is spent for tuning purposes | Approved confirmation stage |
+| D103 | The smoke-test gate is `PINECONE_LIVE_SMOKE=task17`: the strict settings loader rejects any unknown `POLICYPILOT_*` variable, so the earlier `POLICYPILOT_` name made every live test error in setup; the old name opens nothing (tested) | User approval 2026-12-09 |
+| D104 | Tests that assert absent credentials or an absent index name use `isolated_settings_env`: importing `lightrag` copies the working directory's `.env` into `os.environ` and `_env_file=None` does not stop the environment source | User approval 2026-12-09; tests only |
+| D105 | After a filter deletion the surviving records are verified by exact ID and by their own synthetic vectors; a similarity query with the fixed probe vector cannot meet the 0.2 threshold and is not used for presence checks | User approval 2026-12-09; tests only |
+| D106 | Live smoke verification is accepted: 7 passed, all six test namespaces cleaned up, index `policypilot` unchanged and empty; the private delete-LSN diagnostic remains deferred | User acceptance 2026-12-09 |
 
 ## 5. Verification results
 
@@ -1141,7 +1352,7 @@ integration tests.
 | Evaluation skeleton | `app/evaluation/`, `scripts/run_evaluation.py` | Foundation |
 | Normalization/fingerprinting (required before retrieval indexing; the version catalog exists, D62–D70) | `app/ingestion/` | Parsing/catalog |
 | Baseline lifecycle derivation and persisted eligibility (pure eligibility rules exist, D71–D80) | `app/lifecycle/`, `app/storage/` | Parsing/catalog |
-| Pinecone LightRAG adapter (contract skeleton and registration exist, Task 16; real operations missing), Neo4j graph adapter (the Neo4j container exists, Task 15) | `app/storage/` | Storage compatibility |
+| Pinecone LightRAG adapter (implemented; verified offline and by seven live smoke tests, Task 17; commit pending), Neo4j graph adapter (the Neo4j container exists, Task 15) | `app/storage/` | Storage compatibility |
 | Indexing and retrieval | `app/retrieval/`, `app/knowledge_graph/`, `scripts/ingest.py` | Indexing/retrieval |
 | Deadline, SQL and regulation tools | `app/tools/` | Tools |
 | Agent, answer generation, citation validation | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |

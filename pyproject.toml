@@ -8,13 +8,18 @@ dependencies = [
     "fastapi>=0.165.1",
     "lightrag-hku==1.5.8",
     "neo4j>=6.4.1,<7",
+    # Vector arithmetic for the embedding evaluation (app/evaluation); already locked via LightRAG.
+    "numpy>=2.5.5",
+    "openai==3.59.0",
     "openpyxl==3.1.5",
     "pdfplumber==0.11.11",
+    "pinecone==10.3.0",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
     "python-docx==1.2.0",
     "python-dotenv>=1.2.4",
     "python-pptx==1.0.2",
+    "tiktoken>=0.14.0",
     "uvicorn>=0.55.0",
 ]
 

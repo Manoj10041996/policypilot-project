@@ -40,6 +40,8 @@ def test_defaults_need_no_credentials_or_budget() -> None:
     assert settings.embedding_model is None
     assert settings.pinecone_api_key is None
     assert settings.pinecone_index_name is None
+    assert settings.pinecone_cloud is None
+    assert settings.pinecone_region is None
     assert settings.neo4j_uri == "bolt://localhost:7687"
     assert settings.neo4j_username == "neo4j"
     assert settings.neo4j_password is None
@@ -92,6 +94,8 @@ def test_valid_values_are_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
         "POLICYPILOT_CHAT_MODEL": "example-chat-model",
         "POLICYPILOT_EMBEDDING_MODEL": "example-embedding-model",
         "PINECONE_INDEX_NAME": "example-index",
+        "PINECONE_CLOUD": "aws",
+        "PINECONE_REGION": "us-east-1",
         "NEO4J_URI": "neo4j+s://graph.example.test:7687",
         "NEO4J_USERNAME": "reader",
         "POLICYPILOT_MAX_AGENT_STEPS": "50",
@@ -105,6 +109,8 @@ def test_valid_values_are_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = load_settings(env_file=None)
     assert settings.reference_root == Path("some/other/root")
     assert settings.chat_model == "example-chat-model"
+    assert settings.pinecone_cloud == "aws"
+    assert settings.pinecone_region == "us-east-1"
     assert settings.neo4j_uri == "neo4j+s://graph.example.test:7687"
     assert settings.max_agent_steps == 50
     assert settings.max_retries == 0
@@ -139,6 +145,8 @@ def test_valid_values_are_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
         ("POLICYPILOT_LOG_LEVEL", "VERBOSE"),
         ("POLICYPILOT_CHAT_MODEL", "two words"),
         ("PINECONE_INDEX_NAME", " padded "),
+        ("PINECONE_CLOUD", "moon"),
+        ("PINECONE_REGION", "two words"),
     ],
 )
 def test_invalid_values_are_rejected_naming_the_variable(

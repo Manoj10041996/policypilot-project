@@ -36,6 +36,7 @@ NEO4J_SCHEMES: Final = frozenset({"bolt", "bolt+s", "bolt+ssc", "neo4j", "neo4j+
 # Model IDs and index names: one token without whitespace.
 Identifier = Annotated[str, Field(min_length=1, max_length=200, pattern=r"^\S+$")]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+PineconeCloud = Literal["aws", "gcp", "azure"]
 
 
 class ConfigurationError(ValueError):
@@ -80,6 +81,10 @@ class Settings(BaseSettings):
 
     pinecone_api_key: SecretStr | None = Field(None, validation_alias="PINECONE_API_KEY")
     pinecone_index_name: Identifier | None = Field(None, validation_alias="PINECONE_INDEX_NAME")
+    # Only for explicitly approved index provisioning; the vector adapter itself never creates an
+    # index and does not read these.
+    pinecone_cloud: PineconeCloud | None = Field(None, validation_alias="PINECONE_CLOUD")
+    pinecone_region: Identifier | None = Field(None, validation_alias="PINECONE_REGION")
 
     neo4j_uri: str = Field("bolt://localhost:7687", validation_alias="NEO4J_URI")
     neo4j_username: Identifier = Field("neo4j", validation_alias="NEO4J_USERNAME")
