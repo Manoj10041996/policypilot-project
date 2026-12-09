@@ -1,6 +1,6 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-08 (Task 13 — SQLite version catalog: commit `cf55a06`, `--no-ff` merge `f7c340c` on `main`; post-merge `scripts.check` all 4 PASS on Windows, 846 passed, 10 skipped (9 API tests per D30, 1 symlink test), 2 `ocr` deselected; real corpus: 13/13 catalog tests, `scripts.build_catalog` `unchanged`; pushed, CI run 48230305569 success. Previous: Task 10 merged `19b3c85`, CI run 48219104265 success).
+Last verified: 2026-12-08 (Task 14 — version and lifecycle eligibility: implemented, uncommitted on `feat/temporal-eligibility` from `main` `72c18fc`; `scripts.check` all 4 PASS on Windows, 945 passed, 10 skipped, 2 `ocr` deselected. Previous: Task 13 merged `f7c340c`, CI run 48230305569 success).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -15,9 +15,10 @@ health endpoint, read-only source inventory, parsers for every supplied format, 
 scanned PDFs, read-only metadata extraction and registry reconciliation), pushed to `main`.
 Task 09B is a restricted capability: its implementation is complete but its accuracy targets
 failed (D57). Task 13, the SQLite version catalog (identity, provenance, path history, canonical
-text; D62–D70), is merged and pushed (`f7c340c`). No normalization, release
-application, authority rules, lifecycle or eligibility decisions, indexing, retrieval or
-answering exists yet; Task 11 (normalization and fingerprinting) awaits plan approval and is
+text; D62–D70), is merged and pushed (`f7c340c`). Task 14, pure version and lifecycle
+eligibility primitives (D71–D80), is implemented on `feat/temporal-eligibility`, uncommitted.
+No normalization, baseline lifecycle derivation, release application, rule table, authority
+rules, indexing, retrieval or answering exists yet; Task 11 (normalization and fingerprinting) awaits plan approval and is
 required before any retrieval indexing.
 
 ## 2. Workspace
@@ -438,6 +439,37 @@ candidates and unknown email versions stay unresolved (no version 1 is invented)
    build's refusal to replace a recorded baseline. `VersionCatalog.open` refuses any other
    schema version until a migration exists.
 
+### Task 14 — Version and lifecycle eligibility (implemented; uncommitted on `feat/temporal-eligibility`)
+
+Plan approved by the user (2026-12-08) with twelve refinements; decisions D71–D80. Pure,
+deterministic domain logic: no SQLite access or migration, no release files read, no retrieval,
+no network, no new dependency.
+
+1. Evidence checked first: the data guide (`RETIRE` = keep for history, remove from search;
+   `effective_from` can be in the future; `supersedes` names the replaced version), the release
+   events (CPS-SOP-211 v3 learned at release 1, effective 2026-12-01; OB-2026-21 v1 → v2 → v3
+   corrections effective 11-25, 11-27, 11-28; WI-031 retired 11-27; a path-only DELETE of the
+   unofficial DOP-211 v2 copy), and the architecture (UPSERT closes the predecessor at the new
+   effective date, exclusive; RETIRE closes validity and keeps history; DELETE tombstones;
+   document validity separate from rule validity). Read-only look at the catalog: 65 versions are
+   registry `superseded` while their own text says `active`, so status labels cannot place
+   boundaries; no baseline snapshot date is supplied, so a checkpoint is a sequence position.
+2. Tests first: `tests/unit/test_lifecycle_eligibility.py` (63 cases),
+   `tests/regression/test_temporal_eligibility.py` (36 cases, hand-written facts shaped like the
+   three releases, checked at every checkpoint and on boundary days), builders in
+   `tests/unit/lifecycle_builders.py`. Red run: both modules failed to import
+   (`No module named 'app.lifecycle'`).
+3. Code: `app/lifecycle/facts.py` (`Checkpoint`, the eight fact types — `VersionRecorded`,
+   `SourceAttached`, `SourceRemoved`, `VersionDeleted`, `IdentityAssessed`, `ValidityStart`,
+   `ValidityEnd`, `OpenEnd` — `EndCause`, `Evidence`, `first_day_not_in_force`) and
+   `app/lifecycle/eligibility.py` (`lifecycle_at`, `decide`, `evaluate`, `history_versions`;
+   `KnownStart`/`UnknownStart`, `KnownEnd`/`EstablishedOpenEnd`/`UnknownEnd`, `Reason`).
+   It reuses `version_key` and `VersionIdentityState` from the catalog models.
+4. Not in this task (pending): deriving baseline lifecycle facts from the catalog; turning
+   release events into facts (change feed processor); persisting eligibility in SQLite (needs a
+   schema migration, Task 13 item 5); wiring decisions into retrieval; the rule table
+   (`[rule_from, rule_to)`).
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -513,6 +545,16 @@ candidates and unknown email versions stay unresolved (no version 1 is invented)
 | D68 | Provisional classification from a fixed doc-ID prefix table: document type plus authority tier (POL policy; CPS-SOP, DOP procedure; JA job aid; WI, PAGE, FAQ, EML wiki/FAQ/email; all others `unclassified`; no prefix maps to "standard"). A label only, never used to resolve conflicts | Refinement 1; architecture authority order |
 | D69 | `emitted_at` is kept as supplied and is empty when unknown (the baseline states none); `recorded_at` is the catalog's own UTC time; baseline `published_at` is empty | Refinement 3 |
 | D70 | Safety: history is append-only (triggers refuse deletes and identity/text rewrites; only closing an open mapping and moving a version into collision are allowed). A build writes a temporary copy, checks SQLite integrity, foreign keys and every text hash, then atomically replaces the catalog. Same baseline (input and plan digests) → `unchanged`, nothing written; different baseline → refused (exit 3); any failure leaves the previous catalog byte-identical. Canonical text is stored once per (source SHA-256, parser, parser version) with its weakest citation eligibility; OCR provenance stays in the stored parsed document | Refinements 9, 10 |
+| D71 | `as_of` (when rules must apply) and the checkpoint (how much history is known: `Checkpoint(0)` = baseline, `Checkpoint(N)` = after release N, named like the evaluation checkpoints) are independent inputs. Every lifecycle fact records `known_at`; facts learned after the checkpoint are invisible. Learning a fact early never makes it apply early; learning it late does not stop it applying to earlier dates | Task 14 refinement 1; CLAUDE.md §5 |
+| D72 | Version validity is half-open `[valid_from, ends_on)`: in force on the start date, not in force on the end date. Expiry: `ends_on` is the first day no longer in force; an expiry stated as a last day in force X is converted with `first_day_not_in_force(X)` = X + 1 | Refinement 7; ingestion rules §5 |
+| D73 | A start is known or unknown (missing, unverified, conflicting). An end is a known end, an established open end (needs an explicit `OpenEnd` fact) or unknown. Unknown is never treated as open, and an unknown start or end is never eligible. Status labels (`superseded`, `expired`) are not boundaries; unverified date facts stay unresolved | Refinements 2, 6; D66 |
+| D74 | A version is not eligible before its start, even when already known at the checkpoint (future-effective); its predecessor stays in force until the successor's start | Data guide; CLAUDE.md §4 |
+| D75 | Supersession needs an established `ValidityEnd` (cause `superseded`) naming the successor; it must end on the successor's known start (otherwise unresolved) and the successor must be known at the checkpoint. It is never inferred from version numbers or effective dates; deriving baseline lifecycle facts is a separate pending task | Refinement 3 |
+| D76 | End facts with different causes combine to the earliest date and report every cause on that date; one cause with two dates is a conflict (unresolved). An explicit correction (`corrects`: same fact kind, version and end cause, not learned before its target) replaces the corrected fact from its checkpoint on; an invalid correction is an input error | Refinement 6 |
+| D77 | Retirement closes validity at its effective date: eligible before, `retired` on and after; the version stays in lineage history | Data guide `RETIRE`; architecture |
+| D78 | `VersionDeleted` removes the whole version from operative and history results for every date at its checkpoint and later. `SourceRemoved` (a path-specific DELETE) removes only that source location; the version and its other sources remain; removing the last source gives `no_available_source`, not a deletion | Refinement 4 |
+| D79 | Identity is checkpoint-specific: the assessment of the latest checkpoint that made one applies; disagreeing assessments within one checkpoint are unresolved; a collision stays blocked until an explicit reassessment, and removing a conflicting source does not reassess | Refinement 5; D64 |
+| D80 | Two versions of one document eligible on the same date are both blocked (`overlapping_versions`), never chosen by recency. Document-version validity is separate from rule validity (rule table later). Lifecycle eligibility never establishes citation eligibility (D57 unchanged). Task 14 is pure: no SQLite migration, release application, retrieval integration or external service | Refinements 8, 9, 11; CLAUDE.md §5 |
 
 ## 5. Verification results
 
@@ -819,6 +861,18 @@ integration tests.
 | Reference clone | clean at `799585d` |
 | Remaining limitations | Section 7, items 30–39: blocked collisions DOP-210@v2 and DOP-211@v2; 21 unresolved identities (20 emails, XLS-ESC v4) and the ambiguous Approval Authority Matrix; statuses 113 unknown and 76 disputed; provisional authority; deferred normalization/fingerprinting (Task 11, required before retrieval indexing); no schema migration yet (procedure documented in Task 13 item 5); real-corpus catalog tests run only locally |
 
+### Task 14 (local verification on `feat/temporal-eligibility`, before commit)
+
+| Check | Result |
+|:--|:--|
+| Red run | both new test modules failed to import: `No module named 'app.lifecycle'` |
+| New tests | 99 (63 unit, 36 regression); first green run 99 passed in 1.5 s |
+| Rule-break check | end inclusive (19 failed), start exclusive (8), checkpoint ignored (16), unknown end treated as open (4), deleted version kept in history (1), source removal deletes the version (7), corrections ignored (2), reassessment ignored (1), overlap not blocked (1), conflicting end dates resolved by earliest (1); file restored byte-identical |
+| `pytest tests/unit tests/regression -m "not live"` | 886 passed, 1 skipped (symlink test) |
+| `scripts.check` (Windows, uv 0.11.4) | exit 0; format, lint, types (strict, `app` and `scripts`), tests PASS; **945 passed, 10 skipped** (9 API tests per D30, 1 symlink test), 2 `ocr` deselected, 1 third-party deprecation warning |
+| Not run | AI evaluation (no harness exists); `pytest -m ocr` (no OCR code changed); real-corpus tests (no corpus input in this task) |
+| Reference clone | clean at `799585d` |
+
 ## 6. Pending work
 
 | Item | When |
@@ -826,7 +880,13 @@ integration tests.
 | CI access to reference data: clone upstream at `799585d` with `-c core.autocrlf=false`, or keep data-dependent tests out of default CI | Foundation |
 | User review of the 29 OCR reference transcriptions (`artifacts/ocr_reference/pages/`); only reviewed references can make OCR spans `source_verified` | User |
 | Identity collisions DOP-210@v2 and DOP-211@v2 (edited legacy copies) and the unresolved records (20 emails without a version, XLS-ESC v4 ID conflict, Approval Authority Matrix with two registry rows) need a user or authority decision, or release semantics | User / later tasks |
+| Task 14 — commit `feat: enforce temporal document eligibility` on `feat/temporal-eligibility`, merge, push | On user approval |
+| Baseline lifecycle derivation: turn catalog evidence into lifecycle facts (starts, established open ends, supersession only where established) and decide the 65 registry-`superseded` versions with evidence, not status labels | Parsing/catalog — needs a plan and approval |
+| Lifecycle integration: release events → facts (change feed processor), persisted eligibility in SQLite (schema migration), retrieval filter | Releases / indexing / retrieval |
+| Change-release reconciliation: validate each event (schema, path, payload SHA-256), apply in folder then line order with a durable `event_id` journal; reconcile event metadata with the catalog and document text; resolve the DOC-less DELETE to its source location; reassess the DOP-210@v2 and DOP-211@v2 collisions and the unresolved identities with evidence | Releases — needs a plan and approval |
+| Authority resolution: the rule table (`[rule_from, rule_to)`, scope, correction history), precedence by authority, scope, effective dates and explicit overrides (never recency alone), and conflict detection; replaces the provisional prefix tiers (D68) | Conflict / answers — needs a plan and approval |
 | Task 11 — normalize canonical text and fingerprint content (Task 09 done; plan to be revisited for the whole corpus, including OCR eligibility per D57, and approved before implementation) | Parsing/catalog — awaiting plan approval |
+| Task 12 — scope unresolved until the original roadmap is reconciled with these task numbers (user decision 2026-12-09). Do not repeat Task 10 (metadata extraction and registry reconciliation, done); an untracked `plan-review/` note maps roadmap prompt 12 to that work | Awaiting roadmap reconciliation |
 | `.claude/settings.json`, `.claude/hooks/check_command.py`, `.claude/rules/evaluation.md`, `.claude/rules/frontend.md` (`ingestion.md` supplied 2026-12-07) | When supplied by the user |
 
 ## 7. Unresolved issues and risks
@@ -949,6 +1009,21 @@ integration tests.
     (Task 13 item 5) but not implemented; the append-only triggers do not stop a deliberate
     `DROP TABLE`.
 
+40. Task 14 eligibility is not yet connected to anything: no baseline facts are derived from
+    the catalog, no release event is turned into facts, decisions are not stored, and retrieval
+    does not call it. Until then every catalog version stays `undetermined` (D66).
+41. Supersession, open ends and expiry dates must be supplied as established facts; nothing infers
+    them. Without baseline derivation, most baseline versions would have an unknown end and be
+    ineligible.
+42. A checkpoint is a sequence position, not a date: the baseline has no supplied snapshot date,
+    so "known at" cannot be compared with calendar dates.
+43. Rule-level validity is separate and not implemented: OB-2026-21 v3 is the operative bulletin
+    version from 2026-11-28, while its text says the $500 threshold applies from 2026-12-01.
+44. Identity reassessment is an input fact; no component produces it yet, so the DOP-210@v2 and
+    DOP-211@v2 collisions stay blocked even after the release-02 DELETE removes one copy.
+45. Sources can be attached at later checkpoints, but a version's identity (`doc_id`, version) is
+    fixed; re-identification of a source is not modelled.
+
 ## 8. Missing implementation components
 
 | Component | Target | Phase |
@@ -957,7 +1032,7 @@ integration tests.
 | Claude Code settings, rules, hook | `.claude/` | Deferred; user-supplied |
 | Evaluation skeleton | `app/evaluation/`, `scripts/run_evaluation.py` | Foundation |
 | Normalization/fingerprinting (required before retrieval indexing; the version catalog exists, D62–D70) | `app/ingestion/` | Parsing/catalog |
-| Lifecycle and version eligibility | `app/lifecycle/` | Parsing/catalog |
+| Baseline lifecycle derivation and persisted eligibility (pure eligibility rules exist, D71–D80) | `app/lifecycle/`, `app/storage/` | Parsing/catalog |
 | Pinecone LightRAG adapter, Neo4j | `app/storage/`, `compose.yaml` | Storage compatibility |
 | Indexing and retrieval | `app/retrieval/`, `app/knowledge_graph/`, `scripts/ingest.py` | Indexing/retrieval |
 | Deadline, SQL and regulation tools | `app/tools/` | Tools |
