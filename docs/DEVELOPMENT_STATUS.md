@@ -1,6 +1,6 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-08 (Task 13 — SQLite version catalog — implemented, uncommitted on `feat/version-catalog` from `main` `60b8543`: `scripts.check` all 4 PASS on Windows, 846 passed, 10 skipped, 2 `ocr` deselected; real corpus: 364/364 files and 365/365 registry rows accounted for. Previous: Task 10 — metadata extraction and registry reconciliation: commit `e6c5c32`, `--no-ff` merge `19b3c85` on `main`; post-merge `scripts.check` all 4 PASS on Windows, 748 passed, 10 skipped (9 API tests per D30, 1 symlink test), 2 `ocr` deselected; real corpus: 365/365 registry rows compared; pushed, CI run 48219104265 success. Previous: Task 09B merged `6f1d084`, CI run 48135867258 success).
+Last verified: 2026-12-08 (Task 13 — SQLite version catalog: commit `cf55a06`, `--no-ff` merge `f7c340c` on `main`; post-merge `scripts.check` all 4 PASS on Windows, 846 passed, 10 skipped (9 API tests per D30, 1 symlink test), 2 `ocr` deselected; real corpus: 13/13 catalog tests, `scripts.build_catalog` `unchanged`; pushed, CI run 48230305569 success. Previous: Task 10 merged `19b3c85`, CI run 48219104265 success).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -15,7 +15,7 @@ health endpoint, read-only source inventory, parsers for every supplied format, 
 scanned PDFs, read-only metadata extraction and registry reconciliation), pushed to `main`.
 Task 09B is a restricted capability: its implementation is complete but its accuracy targets
 failed (D57). Task 13, the SQLite version catalog (identity, provenance, path history, canonical
-text; D62–D70), is implemented on `feat/version-catalog`, uncommitted. No normalization, release
+text; D62–D70), is merged and pushed (`f7c340c`). No normalization, release
 application, authority rules, lifecycle or eligibility decisions, indexing, retrieval or
 answering exists yet; Task 11 (normalization and fingerprinting) awaits plan approval and is
 required before any retrieval indexing.
@@ -25,8 +25,8 @@ required before any retrieval indexing.
 | Item | Value | How verified |
 |:--|:--|:--|
 | Implementation repository | `C:\policypilot-project` | `git status --short --branch` |
-| `main` | Task 10 merge `19b3c85` (plus this documentation commit), equal to `origin/main`; pushed, CI run 48219104265 success | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
-| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31). `feat/source-inventory` at `e99a187`, merged; kept local only. `feat/html-email-parsers` at `3fec024`, merged; kept local only. `feat/xlsx-pptx-parsers` at `ba14bd8`, merged; kept local only. `feat/pdf-docx-parsers` at `cff5b6a`, merged; kept local only. `feat/ocr-scanned-pdfs` at `cca81a6`, merged; kept local only. `feat/metadata-reconciliation` at `e6c5c32`, merged; kept local only | `git branch -vv`, `git ls-remote --heads origin` |
+| `main` | Task 13 merge `f7c340c` (plus this documentation commit), equal to `origin/main`; pushed, CI run 48230305569 success | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
+| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31). `feat/source-inventory` at `e99a187`, merged; kept local only. `feat/html-email-parsers` at `3fec024`, merged; kept local only. `feat/xlsx-pptx-parsers` at `ba14bd8`, merged; kept local only. `feat/pdf-docx-parsers` at `cff5b6a`, merged; kept local only. `feat/ocr-scanned-pdfs` at `cca81a6`, merged; kept local only. `feat/metadata-reconciliation` at `e6c5c32`, merged; kept local only `feat/version-catalog` at `cf55a06`, merged; kept local only. | `git branch -vv`, `git ls-remote --heads origin` |
 | GitHub Actions | enabled; all actions allowed; default workflow token read-only | `gh api repos/…/actions/permissions`, `…/actions/permissions/workflow` |
 | Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` (public; owner has admin rights; `main` unprotected) | `gh repo view`, `gh api …/branches/main` |
 | Reference repository | `p1-policypilot/` — read-only, ignored by the implementation repo | `git check-ignore -v p1-policypilot` |
@@ -386,7 +386,7 @@ authority, change releases, discrepancy resolution and lifecycle decisions are l
    candidate was found, not that the document lacks the value (wiki pages and decks print their
    ID only in a heading or title slide, which is not read).
 
-### Task 13 — SQLite version catalog (implemented; uncommitted on `feat/version-catalog`)
+### Task 13 — SQLite version catalog (commit `cf55a06`, `--no-ff` merge `f7c340c`; pushed, CI run 48230305569 success)
 
 Numbered Task 13 by the user. Task 11 (normalization and fingerprinting) remains deferred and is
 not part of this work. Plan approved by the user (2026-12-08) with twelve refinements (decisions
@@ -803,13 +803,28 @@ integration tests.
 | Real corpus CLI | `scripts.build_catalog` exit 0 in 91 s (`created`); second run exit 0 (`unchanged`), file SHA-256 identical; catalog `integrity_check` ok, `user_version` 1 |
 | Reference clone | clean at `799585d` |
 
+### Task 13 post-merge verification
+
+| Check | Result |
+|:--|:--|
+| Pre-commit review | 20 staged files (+3,820 / −14): `app/storage/__init__.py`, `catalog.py`, `catalog_models.py`, `app/ingestion/identity.py`, `catalog_build.py`, `reconciliation.py`, `app/core/config.py`, `scripts/build_catalog.py`, 8 test files (`tests/unit/catalog_builders.py`, `test_catalog_identity.py`, `test_catalog_store.py`, `test_build_catalog.py`, `test_config.py`, `test_smoke.py`, `tests/regression/test_version_identity.py`, `tests/integration/test_catalog_corpus.py`), `.env.example`, `CLAUDE.md`, `README.md`, this file. Nothing from `artifacts/` (the catalog database stays ignored) or `p1-policypilot/`; `uv.lock` and `pyproject.toml` unchanged; LF in index and worktree; `git diff --cached --check` clean; secret pattern scan clean; unit and regression tests 787 passed, 1 skipped before commit |
+| Commit | `cf55a06` `feat: persist document versions and provenance` on `feat/version-catalog` |
+| Pre-merge | `git fetch` completed; `git ls-remote` `main` = `60b8543` = local `main`, an ancestor of `cf55a06` |
+| Merge | `git merge --no-ff` → `f7c340c`; 20 files, +3,820 / −14; tree identical to `cf55a06` |
+| Post-merge local (`main` at `f7c340c`, Windows, uv 0.11.4) | `uv lock --check` exit 0; `uv sync --locked` exit 0; `scripts.check` exit 0, all 4 PASS, **846 passed, 10 skipped, 2 deselected**, 1 warning (third-party FastAPI/OpenTelemetry deprecation). `pytest -m ocr` not re-run (no OCR code changed) |
+| Real corpus (`main`) | `tests/integration/test_catalog_corpus.py` 13 passed (fresh build; 630 s this run against 129 s before the merge, same code; cause not investigated, most likely machine load); `scripts.build_catalog` against the existing catalog exit 0, outcome `unchanged`, event `baseline:275bb445ac0d33c5`, file SHA-256 identical |
+| Push | `60b8543..f7c340c` to `origin/main`; `git ls-remote` confirms `f7c340c` |
+| GitHub Actions, `main` | Run [48230305569](https://github.com/Manoj10041996/policypilot-project/actions/runs/48230305569) for `f7c340c` (push): **success**; job "Offline quality checks" 33 s; `collected 858 items / 2 deselected / 856 selected`; **797 passed, 59 skipped** (the 46 data-dependent tests skipped at Task 10 plus the 13 new real-corpus catalog tests: no reference corpus or transcripts in CI); all 4 checks passed |
+| Decisions | D62–D70 (section 4); Decision B confirmed by the user: file-name email IDs stay candidates, unknown email versions stay unresolved, no version 1 invented |
+| Reference clone | clean at `799585d` |
+| Remaining limitations | Section 7, items 30–39: blocked collisions DOP-210@v2 and DOP-211@v2; 21 unresolved identities (20 emails, XLS-ESC v4) and the ambiguous Approval Authority Matrix; statuses 113 unknown and 76 disputed; provisional authority; deferred normalization/fingerprinting (Task 11, required before retrieval indexing); no schema migration yet (procedure documented in Task 13 item 5); real-corpus catalog tests run only locally |
+
 ## 6. Pending work
 
 | Item | When |
 |:--|:--|
 | CI access to reference data: clone upstream at `799585d` with `-c core.autocrlf=false`, or keep data-dependent tests out of default CI | Foundation |
 | User review of the 29 OCR reference transcriptions (`artifacts/ocr_reference/pages/`); only reviewed references can make OCR spans `source_verified` | User |
-| Task 13 — commit `feat: persist document versions and provenance` on `feat/version-catalog`, merge, push | On user approval |
 | Identity collisions DOP-210@v2 and DOP-211@v2 (edited legacy copies) and the unresolved records (20 emails without a version, XLS-ESC v4 ID conflict, Approval Authority Matrix with two registry rows) need a user or authority decision, or release semantics | User / later tasks |
 | Task 11 — normalize canonical text and fingerprint content (Task 09 done; plan to be revisited for the whole corpus, including OCR eligibility per D57, and approved before implementation) | Parsing/catalog — awaiting plan approval |
 | `.claude/settings.json`, `.claude/hooks/check_command.py`, `.claude/rules/evaluation.md`, `.claude/rules/frontend.md` (`ingestion.md` supplied 2026-12-07) | When supplied by the user |
