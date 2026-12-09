@@ -6,6 +6,7 @@ requires-python = ">=3.13"
 dependencies = [
     "beautifulsoup4==4.15.0",
     "fastapi>=0.165.1",
+    "lightrag-hku==1.5.8",
     "neo4j>=6.4.1,<7",
     "openpyxl==3.1.5",
     "pdfplumber==0.11.11",
@@ -53,6 +54,11 @@ python_version = "3.13"
 strict = true
 files = ["app", "scripts"]
 plugins = ["pydantic.mypy"]
+
+# LightRAG ships no type information (no py.typed marker).
+[[tool.mypy.overrides]]
+module = ["lightrag", "lightrag.*"]
+ignore_missing_imports = true
 
 [tool.pydantic-mypy]
 init_forbid_extra = true

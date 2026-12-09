@@ -493,6 +493,42 @@ Decisions D81–D83.
 4. Not in this task: LightRAG integration, graph indexing, vector storage, a backend service.
    `CLAUDE.md` §9 still says Neo4j is planned; it was not edited (needs approval).
 
+### Task 16 — LightRAG Pinecone adapter contract (branch `feat/lightrag-pinecone-contract`; not committed)
+
+Plan approved by the user (2026-12-09); decisions D84–D86. Contract only: no Pinecone SDK, no
+Pinecone call, no indexing or retrieval, no Neo4j wiring. Full contract and risks:
+`docs/PINECONE_ADAPTER_CONTRACT.md`.
+
+1. Pin: `lightrag-hku==1.5.8` (latest stable; 1.5.9rc1 is a pre-release), installed with
+   `uv add`; 41 new packages, no extras (list in the contract document, section 6).
+2. Verified against the installed source with `inspect`: 10 abstract methods of
+   `BaseVectorStorage`, all `async`; constructor fields `namespace`, `workspace`,
+   `global_config`, `embedding_func`, `cosine_better_than_threshold`, `meta_fields`; optional
+   lifecycle hooks listed in the contract; the loader (`lightrag.kg.factory.get_storage_class`)
+   imports `STORAGES[name]` with `package="lightrag"`, so an absolute module path works.
+3. Code: `app/storage/pinecone_vector.py` — `PineconeVectorDBStorage` (every data operation raises
+   `PineconeAdapterNotImplementedError`; `initialize`/`finalize` are no-ops; construction checks
+   the embedding function and a non-empty `PINECONE_API_KEY`), `register_pinecone_adapter()`
+   (in-place, idempotent, conflict-refusing, validate-first, rollback, loader check) and
+   `prepare_pinecone_environment(settings)` (exports the `Settings` key into `os.environ` for
+   LightRAG's check without printing it). `pyproject.toml`: mypy override for the untyped
+   `lightrag` package.
+4. Tests (written first; red run: `ImportError: cannot import name 'pinecone_vector'`):
+   `tests/unit/test_pinecone_registration.py`, 51 cases — registration, identities, idempotence,
+   conflicts, rollback, changed structures, loader, credentials (missing, empty, blank), abstract
+   set and signatures, constructor fields, every unsupported operation, and a real `LightRAG`
+   built with three adapter instances (`chunks`, `entities`, `relationships`) that initializes and
+   finalizes offline. The registries and `PINECONE_API_KEY` are restored after each test (a
+   mutation check showed the credential would otherwise leak between tests); the file also passes
+   when its tests run in reverse order. The offline guard blocks asyncio's Windows self-pipe, so
+   the test helper lets only event-loop creation connect, and only to loopback addresses; a test
+   proves non-loopback and post-creation connections stay blocked.
+5. Verification (Windows, uv 0.11.4): `uv lock --check` exit 0; `uv sync --locked` exit 0;
+   `pytest tests/unit/test_pinecone_registration.py -v` 51 passed (also in reverse order);
+   `scripts.check` all 4 PASS, **1016 passed, 10 skipped, 6 deselected** (965 before plus 51).
+6. Not in this task: the real adapter (Pinecone SDK, namespaces, dimensions, scores, deletion,
+   restart, version isolation), the Neo4j graph adapter, KV/status storage tests, indexing.
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -581,6 +617,9 @@ Decisions D81–D83.
 | D81 | Neo4j is Community 5.26.34 pinned by tag and digest `sha256:0bf0ec1c…cc88` (verified by pulling), built locally as `policypilot-neo4j:5.26.34` from `docker/neo4j/Dockerfile`; 5.26.35 (published 2026-12-08) was not chosen. APOC stays disabled (LightRAG has a fallback) | Task 15; LightRAG 1.5.8 source |
 | D82 | No new credential settings: `NEO4J_AUTH` is built inside the container from the existing `NEO4J_USERNAME`/`NEO4J_PASSWORD`; an empty password stops the container; compose files avoid `${VAR:?}` so other services (OCR) work without it | Task 15 approval conditions |
 | D83 | Connection waits are bounded: timeouts = request timeout capped at 10 s, retries only for `ServiceUnavailable` up to `POLICYPILOT_MAX_RETRIES`, authentication errors never retried | Task 15; CLAUDE.md §7 |
+| D84 | LightRAG is pinned to the stable `lightrag-hku==1.5.8` with no extras; the Pinecone adapter is registered only through `register_pinecone_adapter()`, which edits `STORAGES`, `STORAGE_IMPLEMENTATIONS["VECTOR_STORAGE"]["implementations"]` and `STORAGE_ENV_REQUIREMENTS` in place, never reassigns them, refuses conflicts and rolls back on failure | Task 16; CLAUDE.md §2 |
+| D85 | The adapter is a contract skeleton: data operations raise `PineconeAdapterNotImplementedError`, no in-memory fake, `initialize`/`finalize` no-ops; it must not be enabled for production indexing or retrieval until the real adapter replaces it | Task 16 approval conditions |
+| D86 | The credential stays `PINECONE_API_KEY` in `Settings`; it is exported to `os.environ` only for LightRAG's check, and the adapter rejects empty or blank values because LightRAG tests only that the variable exists | Task 16; LightRAG 1.5.8 `check_storage_env_vars` |
 
 ## 5. Verification results
 
@@ -1089,7 +1128,7 @@ integration tests.
 | Evaluation skeleton | `app/evaluation/`, `scripts/run_evaluation.py` | Foundation |
 | Normalization/fingerprinting (required before retrieval indexing; the version catalog exists, D62–D70) | `app/ingestion/` | Parsing/catalog |
 | Baseline lifecycle derivation and persisted eligibility (pure eligibility rules exist, D71–D80) | `app/lifecycle/`, `app/storage/` | Parsing/catalog |
-| Pinecone LightRAG adapter, Neo4j graph adapter (the Neo4j container exists, Task 15) | `app/storage/` | Storage compatibility |
+| Pinecone LightRAG adapter (contract skeleton and registration exist, Task 16; real operations missing), Neo4j graph adapter (the Neo4j container exists, Task 15) | `app/storage/` | Storage compatibility |
 | Indexing and retrieval | `app/retrieval/`, `app/knowledge_graph/`, `scripts/ingest.py` | Indexing/retrieval |
 | Deadline, SQL and regulation tools | `app/tools/` | Tools |
 | Agent, answer generation, citation validation | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
