@@ -1,7 +1,7 @@
 """The paid-evaluation gate, experiment identity and approval file.
 
 A paid provider call needs *all* of: the explicit ``--execute`` request, a local approval file given
-on the command line, and the environment variable ``POLICYPILOT_PAID_EVAL_GATE`` holding that file's
+on the command line, and the environment variable ``EMBEDDING_EVAL_PAID_GATE`` holding that file's
 ``approval_id``. The approval is then compared field by field with the plan recomputed from the
 frozen split, the catalog and the configuration; any difference refuses. Nothing here reads
 credentials, builds a client or touches the network, and the check runs before any of that.
@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 OPENAI_ENDPOINT: Final = "https://api.openai.com/v1"
 APPROVED_ENDPOINTS: Final = frozenset({OPENAI_ENDPOINT})
-GATE_ENV: Final = "POLICYPILOT_PAID_EVAL_GATE"
+GATE_ENV: Final = "EMBEDDING_EVAL_PAID_GATE"
 MAX_PRICE_AGE_DAYS: Final = 7
 EXACT_TOKENIZER: Final = "tiktoken_cl100k_base_exact"
 ESTIMATE_TOKENIZER: Final = "estimate_chars_div_4"

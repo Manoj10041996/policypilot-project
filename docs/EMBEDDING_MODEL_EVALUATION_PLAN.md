@@ -310,13 +310,16 @@ they are implementation work for the step that builds the real provider client.
   gold values.
 * **Gate:** a paid call needs `--execute`, an approval file whose fields match the recomputed plan
   exactly (endpoint, models, dimensions, configuration, prices, dataset, split, payload hash, stage,
-  budgets, expiry, retention and price verification dates, tokenizer), and the gate variable. Every
+  budgets, expiry, retention and price verification dates, tokenizer), and the gate variable
+  `EMBEDDING_EVAL_PAID_GATE` set to the approval's `approval_id` (it avoids the `POLICYPILOT_`
+  prefix because the strict settings loader rejects unknown names with that prefix). Every
   refusal happens before credentials are read or a client is built. The approval file is a local
   safeguard, not cryptographic proof of authorisation. **Development and confirmation cannot pass
   the gate until exact local token counting exists** (below).
-* **Availability check (not run):** 2 model lookups and 4 embedding requests on 3 synthetic strings
-  (about 38 estimated tokens per request): nominal $0.0000114, worst case $0.0000342 with two
-  retries (12 attempts), proposed stage cap $0.01 within the $1.00 cumulative cap.
+* **Availability check (run 2026-12-09, accepted):** 2 model lookups and 4 embedding requests on 3
+  synthetic strings (23 exact tokens per request); actual cost $0.0000069 against a $0.01 stage cap
+  within the $1.00 cumulative cap. Both models returned the expected native dimensions (3072 and
+  1536), and derived 1024-dimension vectors matched the API's to cosine 0.9999994.
 * **Sensitivity:** every report also gives metrics on fully matched questions and on exact-only and
   exact-plus-whitespace labels; confirmation gives fully matched metrics for the selected candidate
   and states that it supports an absolute claim only.

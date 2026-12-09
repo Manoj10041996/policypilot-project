@@ -129,7 +129,7 @@ def _refusals(world: World, tmp_path: Path) -> list[tuple[str, dict[str, str], l
         ("approval file but no gate variable", {}, ["--execute", "--approval-file", str(good)]),
         (
             "wrong gate variable",
-            {"POLICYPILOT_PAID_EVAL_GATE": "nope"},
+            {"EMBEDDING_EVAL_PAID_GATE": "nope"},
             ["--execute", "--approval-file", str(good)],
         ),
         (

@@ -52,4 +52,4 @@ def write_approval(directory: Path, plan: StagePlan, **overrides: Any) -> Path:
 
 
 def gate_env() -> dict[str, str]:
-    return {"POLICYPILOT_PAID_EVAL_GATE": APPROVAL_ID}
+    return {"EMBEDDING_EVAL_PAID_GATE": APPROVAL_ID}
