@@ -1,0 +1,559 @@
+"""The two stages of the embedding comparison, with held-out data isolated from development.
+
+* ``run_development`` sees only development questions: it builds labels for them, embeds their
+  strings (evaluable ones only) and the corpus chunks, validates the 1024 derivation, scores the
+  four candidates and applies the decision rule. It never touches held-out questions.
+* ``freeze_selection`` records the chosen index-sized candidate and the exact configuration.
+* ``run_confirmation`` needs that frozen record, embeds only the held-out question strings of the
+  chosen model, scores the chosen candidate once and refuses to run twice.
+"""
+
+import hashlib
+import json
+from dataclasses import asdict, dataclass
+from decimal import Decimal
+from pathlib import Path
+
+import numpy as np
+import numpy.typing as npt
+
+from app.evaluation.dataset import Dataset
+from app.evaluation.embedding.budget import (
+    BudgetEstimate,
+    BudgetGuard,
+    PlannedRequest,
+    estimate_plan,
+    plan_confirmation_stage,
+    plan_development_stage,
+    plan_requests,
+)
+from app.evaluation.embedding.cache import (
+    EmbeddingCache,
+    api_identity,
+    native_identity,
+)
+from app.evaluation.embedding.chunking import Chunk
+from app.evaluation.embedding.client import EgressLedger, EgressText, EmbeddingClient
+from app.evaluation.embedding.config import Candidate, RunConfig, RunSpec
+from app.evaluation.embedding.decision import (
+    DimensionVerdict,
+    Recommendation,
+    Verdict,
+    classify_dimension_loss,
+    classify_small_vs_large,
+    heldout_investigation_needed,
+    recommend,
+    weak_retrieval,
+)
+from app.evaluation.embedding.derivation import (
+    DerivationValidation,
+    require_validated,
+    select_validation_sample,
+    shorten,
+    validate_derivation,
+)
+from app.evaluation.embedding.executor import EmbeddedBatch, embed_texts
+from app.evaluation.embedding.labels import LabelReport, LabelSet, QuestionLabels, build_labels
+from app.evaluation.embedding.metrics import (
+    Interval,
+    QuestionScore,
+    aggregate,
+    aggregate_by,
+    paired_bootstrap,
+    rank_chunks,
+    score_question,
+)
+from app.evaluation.embedding.pool import Pool, PoolText, build_pool
+from app.evaluation.split import SplitManifest, verify_manifest
+
+_Matrix = npt.NDArray[np.float64]
+COMPARISONS = {"B_minus_A": ("A", "B"), "C_minus_A": ("A", "C"), "D_minus_B": ("B", "D")}
+
+__all__ = [
+    "ConfirmationAlreadyDoneError",
+    "ConfirmationResult",
+    "DevelopmentResult",
+    "FrozenMismatchError",
+    "FrozenSelection",
+    "IsolationError",
+    "DryRun",
+    "dry_run",
+    "freeze_selection",
+    "heldout_dataset",
+    "development_dataset",
+    "read_frozen",
+    "run_confirmation",
+    "run_development",
+]
+
+
+class IsolationError(Exception):
+    """Held-out data was requested without a frozen selection."""
+
+
+class FrozenMismatchError(Exception):
+    """The frozen selection does not match the configuration, dataset or split in use."""
+
+
+class ConfirmationAlreadyDoneError(Exception):
+    """The held-out split has already been scored for this selection."""
+
+
+@dataclass(frozen=True)
+class FrozenSelection:
+    candidate: str
+    development_run_id: str
+    config_hash: str
+    dataset_sha256: str
+    split_digest: str
+    development_recall10: float
+
+
+def development_dataset(dataset: Dataset, manifest: SplitManifest) -> Dataset:
+    verify_manifest(manifest, dataset)
+    return dataset.restrict(manifest.development_ids)
+
+
+def heldout_dataset(dataset: Dataset, manifest: SplitManifest, frozen: FrozenSelection) -> Dataset:
+    """Held-out questions, available only once a selection has been frozen."""
+    if not isinstance(frozen, FrozenSelection):
+        raise IsolationError("held-out data needs a frozen selection; none was given")
+    verify_manifest(manifest, dataset)
+    if frozen.split_digest != manifest.digest() or frozen.dataset_sha256 != dataset.sha256:
+        raise FrozenMismatchError("the frozen selection was made for a different dataset or split")
+    return dataset.restrict(manifest.heldout_ids)
+
+
+@dataclass(frozen=True)
+class DryRun:
+    chunks: int
+    chunk_set_sha256: str
+    labels: LabelReport
+    estimate: BudgetEstimate
+    development_questions: int
+    heldout_questions: int
+
+
+@dataclass(frozen=True)
+class DevelopmentResult:
+    run_id: str
+    config_hash: str
+    dataset_sha256: str
+    split_digest: str
+    split_algorithm: str
+    split_seed: int
+    index_candidate_ids: tuple[str, ...]
+    chunks: int
+    chunk_set_sha256: str
+    labels: LabelReport
+    n_scored: int
+    candidates: dict[str, dict[str, float]]
+    by_qtype: dict[str, dict[str, dict[str, float]]]
+    strict: dict[str, dict[str, float]]
+    comparisons: dict[str, Interval]
+    small_vs_large: Verdict
+    dimension_loss: dict[str, DimensionVerdict]
+    weak_retrieval: bool
+    recommendation: Recommendation
+    validation: list[DerivationValidation]
+    estimate: BudgetEstimate
+    spent: Decimal
+    tokens: int
+    egress: dict[str, object]
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "run_id": self.run_id,
+            "stage": "development",
+            "chunks": self.chunks,
+            "labels": self.labels.counts(),
+            "n_scored": self.n_scored,
+            "candidates": self.candidates,
+            "by_qtype": self.by_qtype,
+            "strict_labels": self.strict,
+            "comparisons": {k: v.to_dict() for k, v in self.comparisons.items()},
+            "small_vs_large": self.small_vs_large.value,
+            "dimension_loss": {k: v.value for k, v in self.dimension_loss.items()},
+            "weak_retrieval": self.weak_retrieval,
+            "recommendation": {
+                "candidate": self.recommendation.candidate,
+                "text": self.recommendation.text,
+            },
+            "validation": [v.to_dict() for v in self.validation],
+            "estimate_usd": self.estimate.to_dict(),
+            "spent_usd": float(self.spent),
+            "tokens": self.tokens,
+            "egress": self.egress,
+        }
+
+
+@dataclass(frozen=True)
+class ConfirmationResult:
+    candidate: str
+    n_scored: int
+    metrics: dict[str, float]
+    recall10_interval: Interval | None
+    development_recall10: float
+    investigate: bool
+    labels: LabelReport
+    spent: Decimal
+    egress: dict[str, object]
+
+
+# --- shared building blocks ------------------------------------------------------------------
+
+
+def _unique(texts: list[str]) -> list[str]:
+    return list(dict.fromkeys(texts))
+
+
+def _prepare(
+    gold_dataset: Dataset, pool_texts: tuple[PoolText, ...], config: RunConfig
+) -> tuple[Pool, LabelSet, list[str]]:
+    pool = build_pool(
+        pool_texts,
+        chunk_target_chars=config.chunk_target_chars,
+        chunk_overlap_chars=config.chunk_overlap_chars,
+    )
+    label_set = build_labels(gold_dataset.gold.values(), pool)
+    evaluable = set(label_set.report.evaluable_ids)
+    questions = [q.question for q in gold_dataset.inputs if q.id in evaluable]
+    return pool, label_set, questions
+
+
+def dry_run(
+    *,
+    dataset: Dataset,
+    manifest: SplitManifest,
+    pool_texts: tuple[PoolText, ...],
+    config: RunConfig,
+    max_retries: int,
+    cap: Decimal | None,
+) -> DryRun:
+    """Everything a development run would do before its first request: no client, no network."""
+    dev = development_dataset(dataset, manifest)
+    pool, label_set, questions = _prepare(dev, pool_texts, config)
+    chunk_texts = _unique([c.text for c in pool.chunks])
+    plan = plan_development_stage(
+        chunk_texts=chunk_texts,
+        question_texts=_unique(questions),
+        validation_texts=select_validation_sample(chunk_texts, config.validation_size),
+        models=[r.model for r in config.runs],
+        batch_size=config.batch_size,
+    )
+    estimate = estimate_plan(plan, max_retries=max_retries, cap=cap)
+    return DryRun(
+        len(pool.chunks),
+        pool.fingerprint,
+        label_set.report,
+        estimate,
+        len(manifest.development_ids),
+        len(manifest.heldout_ids),
+    )
+
+
+def _run_id(config: RunConfig, dataset: Dataset, manifest: SplitManifest, stage: str) -> str:
+    seed = f"{config.config_hash()}|{dataset.sha256}|{manifest.digest()}|{stage}"
+    return hashlib.sha256(seed.encode()).hexdigest()[:12]
+
+
+def _candidate(config: RunConfig, candidate_id: str) -> Candidate:
+    return next(c for c in config.candidates if c.id == candidate_id)
+
+
+def _vectors(candidate: Candidate, config: RunConfig, native: _Matrix) -> _Matrix:
+    if candidate.dimensions == config.native_dimensions(candidate.model):
+        return native
+    return np.array([shorten(row, candidate.dimensions) for row in native])
+
+
+def _rank_and_score(
+    candidate: Candidate,
+    config: RunConfig,
+    chunks: tuple[Chunk, ...],
+    chunk_native: _Matrix,
+    query_native: _Matrix,
+    labels: list[QuestionLabels],
+) -> tuple[list[QuestionScore], list[tuple[str, ...]]]:
+    chunk_vectors = _vectors(candidate, config, chunk_native)
+    query_vectors = _vectors(candidate, config, query_native)
+    ids = [c.chunk_id for c in chunks]
+    by_id = {c.chunk_id: c for c in chunks}
+    ranked = rank_chunks(query_vectors, chunk_vectors, ids, config.top_k)
+    return [score_question(r, q, by_id) for r, q in zip(ranked, labels, strict=True)], ranked
+
+
+def _embed_run(
+    run: RunSpec,
+    config: RunConfig,
+    pool: Pool,
+    questions: list[str],
+    *,
+    client: EmbeddingClient,
+    cache: EmbeddingCache,
+    guard: BudgetGuard,
+    ledger: EgressLedger,
+) -> tuple[EmbeddedBatch, EmbeddedBatch]:
+    identity = native_identity(config.provider, run.model, run.native_dimensions)
+    common = {
+        "identity": identity,
+        "client": client,
+        "cache": cache,
+        "guard": guard,
+        "ledger": ledger,
+        "batch_size": config.batch_size,
+    }
+    chunk_batch = embed_texts([EgressText.from_chunk(c) for c in pool.chunks], **common)  # type: ignore[arg-type]
+    question_batch = embed_texts([EgressText("question", q) for q in questions], **common)  # type: ignore[arg-type]
+    return chunk_batch, question_batch
+
+
+def _matrix(batch: EmbeddedBatch, texts: list[str]) -> _Matrix:
+    return np.array([batch.vector(t) for t in texts])
+
+
+# --- development stage -----------------------------------------------------------------------
+
+
+def run_development(
+    *,
+    dataset: Dataset,
+    manifest: SplitManifest,
+    pool_texts: tuple[PoolText, ...],
+    client: EmbeddingClient,
+    cache: EmbeddingCache,
+    guard: BudgetGuard,
+    config: RunConfig,
+    ledger: EgressLedger | None = None,
+) -> DevelopmentResult:
+    dev = development_dataset(dataset, manifest)
+    pool, label_set, questions = _prepare(dev, pool_texts, config)
+    ledger = ledger or EgressLedger()
+    chunk_texts = _unique([c.text for c in pool.chunks])
+    validation_texts = select_validation_sample(chunk_texts, config.validation_size)
+    plan = plan_development_stage(
+        chunk_texts=chunk_texts,
+        question_texts=_unique(questions),
+        validation_texts=validation_texts,
+        models=[r.model for r in config.runs],
+        batch_size=config.batch_size,
+    )
+    estimate = guard.preflight(plan)  # before the first request
+
+    tokens = 0
+    validations: list[DerivationValidation] = []
+    native: dict[str, tuple[_Matrix, _Matrix]] = {}
+    for run in config.runs:
+        chunk_batch, question_batch = _embed_run(
+            run, config, pool, questions, client=client, cache=cache, guard=guard, ledger=ledger
+        )
+        tokens += chunk_batch.tokens + question_batch.tokens
+        native[run.model] = (
+            _matrix(chunk_batch, [c.text for c in pool.chunks]),
+            _matrix(question_batch, questions),
+        )
+        for candidate in (c for c in config.candidates if c.model == run.model):
+            if candidate.id not in config.index_candidate_ids:
+                continue
+            api = embed_texts(
+                [EgressText("validation", t) for t in validation_texts],
+                identity=api_identity(config.provider, run.model, candidate.dimensions),
+                client=client,
+                cache=cache,
+                guard=guard,
+                ledger=ledger,
+                batch_size=config.batch_size,
+            )
+            tokens += api.tokens
+            derived = np.array(
+                [shorten(chunk_batch.vector(t), candidate.dimensions) for t in validation_texts]
+            )
+            result = validate_derivation(
+                [hashlib.sha256(t.encode()).hexdigest() for t in validation_texts],
+                derived,
+                np.array([api.vector(t) for t in validation_texts]),
+                top_k=config.validation_top_k,
+                model=run.model,
+            )
+            validations.append(result)
+            require_validated([result])  # stop: no scoring on an unvalidated derivation
+
+    evaluable = [i for i in label_set.report.evaluable_ids]
+    labels = [label_set.labels[i] for i in evaluable]
+    qtypes = [dev.gold[i].qtype for i in evaluable]
+    scores: dict[str, list[QuestionScore]] = {}
+    strict: dict[str, dict[str, float]] = {}
+    for candidate in config.candidates:
+        chunk_native, query_native = native[candidate.model]
+        scores[candidate.id], ranked = _rank_and_score(
+            candidate, config, pool.chunks, chunk_native, query_native, labels
+        )
+        strict[candidate.id] = _strict_recall10(ranked, labels)
+    metrics = {cid: aggregate(s) for cid, s in scores.items()}
+    hits = {cid: np.array([s.hit10 for s in items]) for cid, items in scores.items()}
+    comparisons = {
+        name: paired_bootstrap(
+            hits[a], hits[b], resamples=config.bootstrap_resamples, seed=config.bootstrap_seed
+        )
+        for name, (a, b) in COMPARISONS.items()
+    }
+    verdict = classify_small_vs_large(comparisons["B_minus_A"])
+    return DevelopmentResult(
+        run_id=_run_id(config, dataset, manifest, "development"),
+        config_hash=config.config_hash(),
+        dataset_sha256=dataset.sha256,
+        split_digest=manifest.digest(),
+        split_algorithm=manifest.algorithm,
+        split_seed=manifest.seed,
+        index_candidate_ids=config.index_candidate_ids,
+        chunks=len(pool.chunks),
+        chunk_set_sha256=pool.fingerprint,
+        labels=label_set.report,
+        n_scored=len(evaluable),
+        candidates=metrics,
+        by_qtype={cid: aggregate_by(s, qtypes) for cid, s in scores.items()},
+        strict=strict,
+        comparisons=comparisons,
+        small_vs_large=verdict,
+        dimension_loss={
+            "large": classify_dimension_loss(comparisons["C_minus_A"]),
+            "small": classify_dimension_loss(comparisons["D_minus_B"]),
+        },
+        weak_retrieval=weak_retrieval({c: m["recall@20"] for c, m in metrics.items()}),
+        recommendation=recommend(verdict),
+        validation=validations,
+        estimate=estimate,
+        spent=guard.spent,
+        tokens=tokens,
+        egress=ledger.summary(),
+    )
+
+
+def _strict_recall10(
+    ranked: list[tuple[str, ...]], labels: list[QuestionLabels]
+) -> dict[str, float]:
+    """Recall@10 counting only chunks that hold a whole quote (others are left out)."""
+    hits = [
+        float(any(i in q.strict_relevant for i in r[:10]))
+        for r, q in zip(ranked, labels, strict=True)
+        if q.strict_relevant
+    ]
+    return {"recall@10": float(np.mean(hits)) if hits else float("nan"), "n": float(len(hits))}
+
+
+# --- freezing and confirmation ---------------------------------------------------------------
+
+
+def freeze_selection(result: DevelopmentResult, candidate: str, path: Path) -> FrozenSelection:
+    if candidate not in result.index_candidate_ids:
+        raise ValueError(f"candidate {candidate!r} does not fit the physical index dimension")
+    frozen = FrozenSelection(
+        candidate=candidate,
+        development_run_id=result.run_id,
+        config_hash=result.config_hash,
+        dataset_sha256=result.dataset_sha256,
+        split_digest=result.split_digest,
+        development_recall10=result.candidates[candidate]["recall@10"],
+    )
+    with path.open("x", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(asdict(frozen), indent=2, sort_keys=True) + "\n")
+    return frozen
+
+
+def read_frozen(path: Path) -> FrozenSelection:
+    return FrozenSelection(**json.loads(path.read_text(encoding="utf-8")))
+
+
+def run_confirmation(
+    *,
+    dataset: Dataset,
+    manifest: SplitManifest,
+    frozen: FrozenSelection,
+    pool_texts: tuple[PoolText, ...],
+    client: EmbeddingClient,
+    cache: EmbeddingCache,
+    guard: BudgetGuard,
+    config: RunConfig,
+    out_dir: Path,
+) -> ConfirmationResult:
+    if not isinstance(frozen, FrozenSelection):
+        raise IsolationError("confirmation needs a frozen selection")
+    if frozen.config_hash != config.config_hash():
+        raise FrozenMismatchError("the configuration changed after the selection was frozen")
+    if frozen.dataset_sha256 != dataset.sha256:
+        raise FrozenMismatchError("the dataset changed after the selection was frozen")
+    marker = out_dir / "confirmation.json"
+    if marker.exists():
+        raise ConfirmationAlreadyDoneError(
+            "the held-out split was already scored; it is scored once"
+        )
+    held = heldout_dataset(dataset, manifest, frozen)
+    pool, label_set, questions = _prepare(held, pool_texts, config)
+    candidate = _candidate(config, frozen.candidate)
+    run = RunSpec(candidate.model, config.native_dimensions(candidate.model))
+    identity = native_identity(config.provider, run.model, run.native_dimensions)
+    missing = [c.text for c in pool.chunks if cache.get(identity, c.text) is None]
+    plan: list[PlannedRequest] = plan_confirmation_stage(
+        _unique(questions), model=run.model, batch_size=config.batch_size
+    )
+    if missing:
+        plan.append(
+            plan_requests(
+                "chunks (cache misses)", run.model, _unique(missing), batch_size=config.batch_size
+            )
+        )
+    guard.preflight(plan)
+    ledger = EgressLedger()
+    chunk_batch, question_batch = _embed_run(
+        run, config, pool, questions, client=client, cache=cache, guard=guard, ledger=ledger
+    )
+    evaluable = list(label_set.report.evaluable_ids)
+    labels = [label_set.labels[i] for i in evaluable]
+    scores, _ = _rank_and_score(
+        candidate,
+        config,
+        pool.chunks,
+        _matrix(chunk_batch, [c.text for c in pool.chunks]),
+        _matrix(question_batch, questions),
+        labels,
+    )
+    metrics = aggregate(scores)
+    hits = np.array([s.hit10 for s in scores])
+    interval = (
+        paired_bootstrap(
+            np.zeros_like(hits),
+            hits,
+            resamples=config.bootstrap_resamples,
+            seed=config.bootstrap_seed,
+        )
+        if len(hits) >= 2
+        else None
+    )
+    result = ConfirmationResult(
+        candidate=frozen.candidate,
+        n_scored=len(scores),
+        metrics=metrics,
+        recall10_interval=interval,
+        development_recall10=frozen.development_recall10,
+        investigate=heldout_investigation_needed(frozen.development_recall10, metrics["recall@10"]),
+        labels=label_set.report,
+        spent=guard.spent,
+        egress=ledger.summary(),
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "stage": "confirmation",
+        "candidate": result.candidate,
+        "n_scored": result.n_scored,
+        "metrics": result.metrics,
+        "recall10_interval": None if interval is None else interval.to_dict(),
+        "development_recall10": result.development_recall10,
+        "investigate": result.investigate,
+        "labels": result.labels.counts(),
+        "spent_usd": float(result.spent),
+        "egress": result.egress,
+        "development_run_id": frozen.development_run_id,
+    }
+    with marker.open("x", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    return result
