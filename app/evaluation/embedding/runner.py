@@ -19,10 +19,12 @@ import numpy.typing as npt
 
 from app.evaluation.dataset import Dataset
 from app.evaluation.embedding.budget import (
+    DEFAULT_PRICES,
     BudgetEstimate,
     BudgetGuard,
     PlannedRequest,
     estimate_plan,
+    estimate_tokens,
     plan_confirmation_stage,
     plan_development_stage,
     plan_requests,
@@ -63,7 +65,13 @@ from app.evaluation.embedding.metrics import (
     rank_chunks,
     score_question,
 )
-from app.evaluation.embedding.pool import Pool, PoolText, build_pool
+from app.evaluation.embedding.pool import (
+    Pool,
+    PoolLoadReport,
+    PoolText,
+    build_pool,
+    describe_pool,
+)
 from app.evaluation.split import SplitManifest, verify_manifest
 
 _Matrix = npt.NDArray[np.float64]
@@ -126,12 +134,65 @@ def heldout_dataset(dataset: Dataset, manifest: SplitManifest, frozen: FrozenSel
 
 @dataclass(frozen=True)
 class DryRun:
+    """Offline preview of the development stage and an upper bound for the confirmation stage."""
+
+    pool: dict[str, object]
     chunks: int
     chunk_set_sha256: str
     labels: LabelReport
-    estimate: BudgetEstimate
+    development: BudgetEstimate
+    confirmation: BudgetEstimate
     development_questions: int
     heldout_questions: int
+    heldout_question_tokens: int
+
+    @property
+    def total_worst_case(self) -> Decimal:
+        return self.development.worst_case + self.confirmation.worst_case
+
+    def accounting(self) -> dict[str, object]:
+        """Why a handful of request groups become many API requests (see the plan, section 7)."""
+
+        def stage(estimate: BudgetEstimate) -> dict[str, object]:
+            return {
+                "request_groups": len(estimate.requests),
+                "api_batches": estimate.api_batches,
+                "worst_case_attempts": estimate.max_attempts,
+            }
+
+        return {
+            "meaning": "A request group is one (stage, model) set of texts. Each group is sent in "
+            "batches of at most batch_size texts; every batch is one API request, attempted at "
+            "most 1 + max_retries times. Validation samples are their own groups.",
+            "development": stage(self.development),
+            "confirmation": stage(self.confirmation),
+            "total_api_batches": self.development.api_batches + self.confirmation.api_batches,
+            "total_worst_case_attempts": self.development.max_attempts
+            + self.confirmation.max_attempts,
+        }
+
+    def to_dict(self, cap: Decimal | None) -> dict[str, object]:
+        return {
+            "network_calls": 0,
+            "split": {
+                "scope": "development",
+                "questions": self.development_questions,
+                "heldout_questions": self.heldout_questions,
+            },
+            "pool": self.pool,
+            "chunks": self.chunks,
+            "chunk_set_sha256": self.chunk_set_sha256,
+            "labels": self.labels.counts(),
+            "estimate_usd": self.development.to_dict(),
+            "confirmation_estimate_usd": self.confirmation.to_dict(),
+            "total_estimate_usd": {
+                "nominal": float(self.development.nominal + self.confirmation.nominal),
+                "worst_case": float(self.total_worst_case),
+                "cap": None if cap is None else float(cap),
+            },
+            "request_accounting": self.accounting(),
+            "within_cap": None if cap is None else self.total_worst_case <= cap,
+        }
 
 
 @dataclass(frozen=True)
@@ -226,11 +287,16 @@ def dry_run(
     dataset: Dataset,
     manifest: SplitManifest,
     pool_texts: tuple[PoolText, ...],
+    pool_report: PoolLoadReport,
     config: RunConfig,
     max_retries: int,
     cap: Decimal | None,
 ) -> DryRun:
-    """Everything a development run would do before its first request: no client, no network."""
+    """Everything a development run would do before its first request: no client, no network.
+
+    Labels are built for development questions only. The confirmation stage is bounded using the
+    total length of all held-out question strings (no held-out labels, evidence or results).
+    """
     dev = development_dataset(dataset, manifest)
     pool, label_set, questions = _prepare(dev, pool_texts, config)
     chunk_texts = _unique([c.text for c in pool.chunks])
@@ -241,14 +307,22 @@ def dry_run(
         models=[r.model for r in config.runs],
         batch_size=config.batch_size,
     )
-    estimate = estimate_plan(plan, max_retries=max_retries, cap=cap)
+    heldout = set(manifest.heldout_ids)
+    heldout_strings = [i.question for i in dataset.inputs if i.id in heldout]
+    priciest = max(DEFAULT_PRICES, key=lambda m: DEFAULT_PRICES[m])
+    confirmation_plan = plan_confirmation_stage(
+        heldout_strings, model=priciest, batch_size=config.batch_size
+    )
     return DryRun(
-        len(pool.chunks),
-        pool.fingerprint,
-        label_set.report,
-        estimate,
-        len(manifest.development_ids),
-        len(manifest.heldout_ids),
+        pool=describe_pool(pool_texts, pool, pool_report),
+        chunks=len(pool.chunks),
+        chunk_set_sha256=pool.fingerprint,
+        labels=label_set.report,
+        development=estimate_plan(plan, max_retries=max_retries, cap=cap),
+        confirmation=estimate_plan(confirmation_plan, max_retries=max_retries, cap=cap),
+        development_questions=len(manifest.development_ids),
+        heldout_questions=len(manifest.heldout_ids),
+        heldout_question_tokens=sum(estimate_tokens(q) for q in heldout_strings),
     )
 
 

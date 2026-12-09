@@ -108,13 +108,31 @@ class BudgetEstimate:
     max_retries: int
     requests: tuple[PlannedRequest, ...]
 
+    @property
+    def api_batches(self) -> int:
+        """API requests if nothing fails: every request group is sent in batches."""
+        return sum(r.batches for r in self.requests)
+
+    @property
+    def max_attempts(self) -> int:
+        """API requests in the worst case: every batch attempted ``1 + max_retries`` times."""
+        return self.api_batches * (1 + self.max_retries)
+
+    def by_model(self, prices: Mapping[str, Decimal] = DEFAULT_PRICES) -> dict[str, Decimal]:
+        costs: dict[str, Decimal] = {}
+        for r in self.requests:
+            costs[r.model] = costs.get(r.model, Decimal(0)) + token_cost(r.model, r.tokens, prices)
+        return costs
+
     def to_dict(self) -> dict[str, object]:
         return {
+            "api_batches": self.api_batches,
+            "max_attempts": self.max_attempts,
             "nominal": float(self.nominal),
             "worst_case": float(self.worst_case),
             "cap": None if self.cap is None else float(self.cap),
             "max_retries": self.max_retries,
-            "requests": [
+            "request_groups": [
                 {
                     "label": r.label,
                     "model": r.model,

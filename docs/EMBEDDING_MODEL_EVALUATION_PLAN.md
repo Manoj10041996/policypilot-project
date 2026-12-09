@@ -10,7 +10,8 @@ uses deterministic scoring only; no AI judge, and no gold sent anywhere.
 
 **Implementation status (offline infrastructure only).** `app/evaluation/` and
 `scripts/run_embedding_eval.py` implement the split builder, dataset loader, temporary chunker,
-relevance labels, derivation validation, cache identities, budget guard, metrics, decision rule,
+relevance labels (three matching tiers), dry-run artifact writer (`dry-run --out DIR`), derivation
+validation, cache identities, budget guard, metrics, decision rule,
 runner and reports, tested with synthetic fixtures and a fake embedding client. **Explicitly
 pending:** the real split manifest (`app/evaluation/splits/` is empty; creating it needs approved
 access to the real dataset), the real-corpus dry run, the real provider client (the OpenAI SDK is not
@@ -94,10 +95,23 @@ is sought for direct 1024-dimensional API requests, with a revised cost.
 * **Labels (derived locally; never sent anywhere):**
   * Each cited quote is located **only in the text of its exact cited `(doc_id, version)`**; a match in
     another version or document never counts, and `doc_id` is never matched alone.
-  * Matching is exact first; if absent, a whitespace-normalised match with an offset map, reported
-    separately. No fuzzy matching.
+  * **Three ordered matching tiers** (approved 2026-12-09 after the real dataset showed that 20 of 78
+    answerable development questions had quotes written with formatting that the canonical text
+    lacks); the first tier with any occurrence decides, and every tier is reported separately:
+    1. exact; 2. whitespace-normalised (offset map); 3. **controlled markup-insensitive**
+    (`app/evaluation/embedding/markup.py`). The third tier ignores formatting syntax only: Markdown
+    emphasis, table pipes and separator rows, heading and block-quote markers, list markers and
+    enumerators before a letter, bullet glyphs, spaces before closing punctuation, and typographic
+    quote and dash variants. It never removes digits (except a list enumerator such as `1.` before a
+    letter), signs (`-5`, `10 - 5`, a typographic minus), amounts, dates, percentages, hyphens in
+    identifiers or any other content, and it stays case-sensitive. A normalised quote needs at least
+    8 letters or digits. It is used only to generate evaluation labels; no parser, canonical text,
+    catalog or production citation validation changes. No fuzzy, semantic or model-based matching.
+    Offsets are mapped back to the original canonical text, and exact `(doc_id, version)` identity is
+    required at every tier. Coverage is reported for exact only, exact plus whitespace, and all
+    three tiers, as sensitivity checks.
   * A quote that occurs more than once in the cited version is **ambiguous**: all occurrences are used
-    and the case is reported.
+    (occurrences never overlap each other) and the case is reported per tier.
   * A quote that spans several chunks (the quote can cover more than two when chunks overlap) marks
     every chunk that fully contains it **or overlaps at least 30% of its characters** as relevant.
     Sensitivity check: the same metrics with full containment only.
@@ -166,6 +180,21 @@ is sought for direct 1024-dimensional API requests, with a revised cost.
 | Derivation validation samples (20 texts per model) | under 0.1 M | | under $0.01 |
 | **Preliminary estimate** | | | **about $0.20** |
 
+**Measured by the offline dry run** (development split, three-tier labels, 2026-12-09; token counts
+are still estimates of one token per four characters): 3,882 distinct chunk texts (3,956 chunks)
+of about 1,052,593 tokens per model; 70 evaluable development questions (1,743 tokens); a
+20-text validation sample (5,679 tokens). Nominal cost: large $0.1378, small $0.0212, development
+total **$0.1590**; held-out confirmation upper bound (all 34 held-out question strings, large model)
+$0.0001. Worst case with two retries: development $0.4772 and confirmation $0.0004, **$0.4774**
+in total, within the $1.00 cap.
+
+**Requests, batches and retries.** A *request group* is one (stage, model) set of texts: six in the
+development stage (chunks, questions and validation for each of the two models) and one for
+confirmation. Each group is sent in batches of at most 100 texts and every batch is one API
+request: 39 + 1 + 1 = 41 per model, **82 in development**, plus **1** for confirmation, **83 API
+requests** if nothing fails. A batch may be attempted `1 + POLICYPILOT_MAX_RETRIES` times, so the
+worst case is 83 x 3 = **249 attempts**, all priced in the worst-case figure above.
+
 **Proposed maximum: $1.00** (`POLICYPILOT_MAX_RUN_COST_USD`), including validation calls, held-out
 confirmation and bounded retries (with at most `POLICYPILOT_MAX_RETRIES=2`, a worst case in which
 every batch is repeated stays near $0.60). Neither figure authorises spending. A local dry run counts
@@ -219,10 +248,40 @@ sets request timeouts. The cap is enforced by the tool, not by the provider.
 
 ## 11. Limitations
 
-* About 77 development and 33 held-out questions give wide intervals; many comparisons will be
+* The frozen split is 83 development and 34 held-out questions; 70 development questions are
+  evaluable (the held-out share is measured only at confirmation). Small samples give wide intervals; many comparisons will be
   inconclusive, and the hidden evaluation set may differ from the public one.
 * Chunking is provisional and may differ from the production chunker.
 * Embedding-only retrieval ignores LightRAG's keyword, entity and graph retrieval and the temporal
   eligibility filter; only the comparison between candidates is meaningful.
 * Labels exist only where a quote is found in the baseline text; later release changes are not covered.
+* On the real development split the labels cover 70 of 78 answerable questions: 51 with exact or
+  whitespace matches and 19 more only through the markup tier; one question is excluded because a
+  quote differs from the text beyond formatting (`CPS-SOP-` versus a `###` placeholder) and one
+  citation stays unmatched because a hyphen before a digit may be a minus sign. Markup-tier matches
+  are therefore a reported, separable subset.
+* **Pending Task 11 investigation:** gold quotes carry formatting syntax (Markdown emphasis, tables,
+  lists) that the canonical text produced by the current parsers does not preserve. The submission
+  requires quotes to occur verbatim in the cited version, so the canonical-text and citation
+  validation design must decide how formatting is kept or normalised. Nothing was changed for this
+  evaluation.
 * The evaluation does not assess answers, citations or refusals, and uses no AI judge.
+
+## 12. Requirements for the subsequent paid evaluation (approved 2026-12-09)
+
+These are binding requirements for the paid evaluation. Items 1 and 3 are **not yet implemented**;
+they are implementation work for the step that builds the real provider client.
+
+1. **Fully matched-only sensitivity analysis.** Besides the main results, report every retrieval
+   metric for the questions whose citations were all matched (excluding partially labelled
+   questions), alongside the exact-only and exact-plus-whitespace coverage already reported.
+2. **Absolute versus comparative claims.** The held-out confirmation supports an absolute
+   statement about the selected configuration's performance. It does not show that one model is
+   better than another, because the held-out stage scores only the selected candidate. Comparative
+   superiority rests on the development split and its paired intervals, and the report must say so.
+3. **Lost or invalid cache.** If the embedding cache is lost or invalid, stop before any
+   re-embedding and request separate approval with a fresh estimate. A confirmation stage must never
+   re-embed the corpus silently (the offline code currently prices such a case in its preflight and
+   would proceed within budget; that behaviour must be replaced by a stop).
+4. **Task 11.** The production formatting-preservation investigation (gold quotes carry formatting
+   that the canonical text drops) stays pending under Task 11.

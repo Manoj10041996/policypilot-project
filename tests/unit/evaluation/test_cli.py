@@ -132,3 +132,87 @@ def test_the_provider_run_is_refused_until_a_client_is_approved_and_built(
 ) -> None:
     code, _, err = _run(capsys, "run")
     assert code == 2 and "not implemented" in err.lower() and "approval" in err.lower()
+
+
+def _dry_run_args(tmp_path: Path) -> list[str]:
+    return [
+        "dry-run",
+        "--dataset",
+        str(tmp_path / "questions.jsonl"),
+        "--catalog",
+        str(tmp_path / "catalog.sqlite"),
+        "--manifest",
+        str(tmp_path / "split.json"),
+    ]
+
+
+def test_dry_run_writes_reproducible_artifacts_through_the_cli(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    isolated_settings_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.evaluation.split import write_manifest
+
+    world = make_world(tmp_path)
+    write_manifest(world.manifest, tmp_path / "split.json")
+    monkeypatch.setenv("POLICYPILOT_MAX_RUN_COST_USD", "1.00")
+    out = tmp_path / "artifacts" / "dry"
+    code, stdout, _ = _run(capsys, *_dry_run_args(tmp_path), "--out", str(out))
+    assert code == 0
+    names = sorted(p.name for p in out.iterdir())
+    assert names == ["cost_estimate.json", "dry_run.json", "pool_stats.json", "run_manifest.json"]
+    manifest = json.loads((out / "run_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["network_calls"] == 0 and manifest["stage"] == "dry_run_offline"
+    assert manifest["split"]["development"] + manifest["split"]["heldout"] == 24
+    assert "dry-run" in manifest["command"] and "git_commit" in manifest
+    assert json.loads((out / "dry_run.json").read_text(encoding="utf-8")) == json.loads(stdout)
+    blob = "\n".join(p.read_text(encoding="utf-8") for p in out.iterdir())
+    for qid in world.manifest.heldout_ids:  # no held-out id, evidence or text in any artifact
+        assert qid not in blob
+    for text in world.heldout_question_texts():
+        assert text not in blob
+    code, _, err = _run(capsys, *_dry_run_args(tmp_path), "--out", str(out))
+    assert code == 2 and "exists" in err  # a run directory is never overwritten
+
+
+def test_request_accounting_explains_groups_batches_and_retries(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    isolated_settings_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.evaluation.split import write_manifest
+
+    world = make_world(tmp_path)
+    write_manifest(world.manifest, tmp_path / "split.json")
+    monkeypatch.setenv("POLICYPILOT_MAX_RUN_COST_USD", "1.00")
+    monkeypatch.setenv("POLICYPILOT_MAX_RETRIES", "2")
+    _, stdout, _ = _run(capsys, *_dry_run_args(tmp_path))
+    report = json.loads(stdout)
+    groups = report["estimate_usd"]["request_groups"]
+    assert [(g["label"], g["model"].split("-")[-1]) for g in groups] == [
+        ("chunks", "large"),
+        ("questions", "large"),
+        ("validation", "large"),
+        ("chunks", "small"),
+        ("questions", "small"),
+        ("validation", "small"),
+    ]
+    accounting = report["request_accounting"]
+    assert accounting["development"]["request_groups"] == 6
+    assert accounting["development"]["api_batches"] == sum(g["batches"] for g in groups)
+    assert (
+        accounting["development"]["worst_case_attempts"]
+        == 3 * accounting["development"]["api_batches"]
+    )
+    assert accounting["confirmation"]["request_groups"] == 1
+    assert accounting["total_api_batches"] == (
+        accounting["development"]["api_batches"] + accounting["confirmation"]["api_batches"]
+    )
+    assert accounting["total_worst_case_attempts"] == 3 * accounting["total_api_batches"]
+    total = report["total_estimate_usd"]
+    assert total["worst_case"] == pytest.approx(
+        report["estimate_usd"]["worst_case"] + report["confirmation_estimate_usd"]["worst_case"]
+    )
+    assert report["labels"]["evaluable_all_tiers"] >= report["labels"]["evaluable_if_exact_only"]

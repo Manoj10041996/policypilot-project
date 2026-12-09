@@ -50,3 +50,20 @@ def test_pool_chunks_are_grouped_by_exact_identity_and_fingerprinted() -> None:
     assert len(pool.chunks_for("A", 2)) == 1
     assert pool.chunks_for("A", 3) == ()
     assert len(pool.fingerprint) == 64
+
+
+def test_excluded_versions_are_listed_and_the_pool_is_described_with_counts_only(
+    tmp_path: Path,
+) -> None:
+    from app.evaluation.embedding.pool import build_pool, describe_pool
+
+    path = make_catalog(
+        tmp_path / "c.sqlite",
+        [("A", 1, "alpha text " * 20, "source_text"), ("C", 1, "scan", "recognized_only")],
+    )
+    texts, report = load_pool_texts(path)
+    assert report.excluded_versions == ("C v1",)
+    stats = describe_pool(texts, build_pool(texts), report)
+    assert stats["documents_included"] == 1 and stats["included"] == 1
+    assert stats["excluded_versions"] == ["C v1"] and stats["chunks"] == 1
+    assert "alpha text" not in repr(stats)  # counts only: no document text

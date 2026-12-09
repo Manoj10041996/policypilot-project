@@ -8,6 +8,7 @@ import json
 import platform
 import subprocess
 from collections.abc import Mapping
+from decimal import Decimal
 from pathlib import Path
 
 import numpy as np
@@ -16,7 +17,7 @@ from app.evaluation.embedding.chunking import CHUNKER_VERSION
 from app.evaluation.embedding.config import RunConfig
 from app.evaluation.embedding.derivation import DERIVATION_VERSION
 from app.evaluation.embedding.labels import LABEL_VERSION, Exclusion
-from app.evaluation.embedding.runner import DevelopmentResult
+from app.evaluation.embedding.runner import DevelopmentResult, DryRun
 
 
 class ReportExistsError(Exception):
@@ -85,6 +86,57 @@ def write_development_report(
     _write(out_dir / "report.md", render_markdown(result, offline_fake=offline_fake))
 
 
+def write_dry_run_artifacts(
+    out_dir: Path,
+    dry: DryRun,
+    cap: Decimal | None,
+    config: RunConfig,
+    *,
+    command: str,
+    environment: Mapping[str, object],
+    split: Mapping[str, object],
+) -> None:
+    """Write the dry-run report, pool statistics, cost estimate and run manifest (counts only)."""
+    try:
+        out_dir.mkdir(parents=True, exist_ok=False)
+    except FileExistsError as error:
+        raise ReportExistsError(f"{out_dir.name} exists; a run is never overwritten") from error
+    report = dry.to_dict(cap)
+    costs = {
+        "development_by_model_usd": {m: float(c) for m, c in dry.development.by_model().items()},
+        "development": dry.development.to_dict(),
+        "confirmation_upper_bound": dry.confirmation.to_dict(),
+        "heldout_question_tokens_upper_bound": dry.heldout_question_tokens,
+        "total": report["total_estimate_usd"],
+        "request_accounting": report["request_accounting"],
+        "within_cap": report["within_cap"],
+        "prices_are_provisional_list_prices": True,
+    }
+    manifest = {
+        "stage": "dry_run_offline",
+        "network_calls": 0,
+        "git_commit": environment.get("git_commit"),
+        "git_dirty": environment.get("git_dirty"),
+        "config_hash": config.config_hash(),
+        "config": config.to_dict(),
+        "chunker_version": CHUNKER_VERSION,
+        "label_version": LABEL_VERSION,
+        "chunk_set_sha256": dry.chunk_set_sha256,
+        "split": dict(split),
+        "label_counts_development_only": report["labels"],
+        "library_versions": {"python": platform.python_version(), "numpy": np.__version__},
+        "command": command,
+        "artifacts": ["dry_run.json", "pool_stats.json", "cost_estimate.json", "run_manifest.json"],
+    }
+    for name, payload in (
+        ("dry_run.json", report),
+        ("pool_stats.json", dry.pool),
+        ("cost_estimate.json", costs),
+        ("run_manifest.json", manifest),
+    ):
+        _write(out_dir / name, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+
+
 def _write(path: Path, text: str) -> None:
     with path.open("x", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
@@ -101,7 +153,9 @@ def render_markdown(result: DevelopmentResult, *, offline_fake: bool) -> str:
     counts = result.labels
     lines += [
         "## Questions",
-        f"- Development questions: {counts.questions_total}; evaluable (n = {counts.evaluable}); "
+        f"- Development questions: {counts.questions_total}; evaluable (n = {counts.evaluable}; "
+        f"{counts.coverage_by_tier['exact']} with exact matches only, "
+        f"{counts.coverage_by_tier['exact_plus_whitespace']} with exact plus whitespace); "
         f"partially labelled: {counts.partial}; ambiguous citations: {counts.ambiguous_citations}.",
         "- Excluded, with reasons (a missing label is never counted as a success):",
         *[f"  - {e.value}: {counts.exclusions.get(e.value, 0)}" for e in Exclusion],

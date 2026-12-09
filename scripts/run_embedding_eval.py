@@ -3,7 +3,8 @@
 Usage: ``uv run python -m scripts.run_embedding_eval {split,dry-run,run} ...``
 
 * ``split --write|--check``: register or verify the frozen development / held-out split manifest.
-* ``dry-run``: pool, chunk, label and cost estimate for the development split; no network.
+* ``dry-run [--out DIR]``: pool, chunk, label and cost estimate for the development split; with
+  ``--out`` also writes the report, pool statistics, cost estimate and run manifest; no network.
 * ``run``: refused. The real provider client is not built; a paid run needs separate approval.
 
 Exit codes: 0 success; 2 unusable input, configuration or refused command; 3 the split manifest no
@@ -21,6 +22,11 @@ from app.core.config import ConfigurationError, load_settings
 from app.evaluation.dataset import DatasetError, load_dataset
 from app.evaluation.embedding.config import DEFAULT_CONFIG
 from app.evaluation.embedding.pool import PoolError, load_pool_texts
+from app.evaluation.embedding.report import (
+    ReportExistsError,
+    collect_git_state,
+    write_dry_run_artifacts,
+)
 from app.evaluation.embedding.runner import dry_run
 from app.evaluation.split import (
     DEFAULT_SEED,
@@ -31,7 +37,8 @@ from app.evaluation.split import (
     write_manifest,
 )
 
-DEFAULT_MANIFEST = Path(__file__).resolve().parent.parent / "app/evaluation/splits/public_v1.json"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_MANIFEST = REPO_ROOT / "app/evaluation/splits/public_v1.json"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -48,6 +55,11 @@ def _parser() -> argparse.ArgumentParser:
     dry.add_argument("--dataset", type=Path)
     dry.add_argument("--catalog", type=Path, help="SQLite version catalog (default: settings)")
     dry.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
+    dry.add_argument(
+        "--out",
+        type=Path,
+        help="write dry_run, pool_stats, cost_estimate and run_manifest JSON here (must not exist)",
+    )
     sub.add_parser("run", help="refused until a provider client is approved and built")
     return parser
 
@@ -68,7 +80,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "split":
             return _split(args)
-        return _dry_run(args)
+        return _dry_run(args, list(argv) if argv is not None else sys.argv[1:])
     except (DatasetError, PoolError, ConfigurationError) as error:
         return _fail(str(error), 2)
 
@@ -115,7 +127,7 @@ def _split(args: argparse.Namespace) -> int:
     return 0
 
 
-def _dry_run(args: argparse.Namespace) -> int:
+def _dry_run(args: argparse.Namespace, argv: Sequence[str]) -> int:
     settings = load_settings()
     dataset = load_dataset(_dataset_path(args))
     try:
@@ -129,29 +141,32 @@ def _dry_run(args: argparse.Namespace) -> int:
         dataset=dataset,
         manifest=manifest,
         pool_texts=texts,
+        pool_report=pool_report,
         config=DEFAULT_CONFIG,
         max_retries=settings.max_retries,
         cap=cap,
     )
-    print(
-        json.dumps(
-            {
-                "network_calls": 0,
-                "split": {"scope": "development", "questions": report.development_questions},
-                "pool": {
-                    "versions_total": pool_report.versions_total,
-                    "included": pool_report.included,
-                    "excluded_recognized_only": pool_report.excluded_recognized_only,
+    if args.out is not None:
+        try:
+            write_dry_run_artifacts(
+                args.out,
+                report,
+                cap,
+                DEFAULT_CONFIG,
+                command="python -m scripts.run_embedding_eval " + " ".join(argv),
+                environment=collect_git_state(REPO_ROOT),
+                split={
+                    "algorithm": manifest.algorithm,
+                    "seed": manifest.seed,
+                    "dataset_sha256": manifest.dataset_sha256,
+                    "digest": manifest.digest(),
+                    "development": len(manifest.development_ids),
+                    "heldout": len(manifest.heldout_ids),
                 },
-                "chunks": report.chunks,
-                "chunk_set_sha256": report.chunk_set_sha256,
-                "labels": report.labels.counts(),
-                "estimate_usd": report.estimate.to_dict(),
-                "within_cap": None if cap is None else report.estimate.worst_case <= cap,
-            },
-            indent=2,
-        )
-    )
+            )
+        except ReportExistsError as error:
+            return _fail(str(error), 2)
+    print(json.dumps(report.to_dict(cap), indent=2))
     return 0
 
 

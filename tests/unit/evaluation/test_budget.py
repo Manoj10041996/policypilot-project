@@ -143,3 +143,17 @@ def test_guard_requires_the_configured_budget(
     monkeypatch.setenv("POLICYPILOT_MAX_RETRIES", "1")
     guard = BudgetGuard.from_settings(load_settings(env_file=None))
     assert guard.cap == Decimal("1.00") and guard.max_retries == 1
+
+
+def test_batches_attempts_and_cost_by_model_are_reconciled() -> None:
+    from app.evaluation.embedding.budget import estimate_plan
+
+    plan = [
+        PlannedRequest("chunks", LARGE, texts=250, tokens=1_000_000, batches=3),
+        PlannedRequest("validation", LARGE, texts=20, tokens=0, batches=1),
+        PlannedRequest("chunks", SMALL, texts=250, tokens=1_000_000, batches=3),
+    ]
+    estimate = estimate_plan(plan, max_retries=2)
+    assert estimate.api_batches == 7 and estimate.max_attempts == 21
+    assert estimate.by_model() == {LARGE: Decimal("0.13"), SMALL: Decimal("0.02")}
+    assert estimate.to_dict()["api_batches"] == 7
