@@ -84,6 +84,17 @@ class QuestionLabels:
         return any(labelled) and not all(labelled)
 
     @property
+    def fully_matched(self) -> bool:
+        """Evaluable and every citation produced a label (no partial or unmatched citation)."""
+        return self.evaluable and not self.partial
+
+    def restricted(self, allowed: frozenset[CitationStatus]) -> "QuestionLabels":
+        """The same question using only citations matched at the allowed tiers."""
+        return QuestionLabels(
+            self.question_id, tuple(c for c in self.citations if c.status in allowed)
+        )
+
+    @property
     def exclusion(self) -> Exclusion | None:
         if self.evaluable:
             return None
@@ -129,7 +140,7 @@ class LabelSet:
     report: LabelReport
 
 
-_TIERS: Final = {
+TIER_STATUSES: Final = {
     "exact": frozenset({CitationStatus.MATCHED}),
     "exact_plus_whitespace": frozenset({CitationStatus.MATCHED, CitationStatus.MATCHED_NORMALISED}),
     "all_tiers": frozenset(
@@ -165,7 +176,7 @@ def build_labels(gold: Iterable[GoldRecord], pool: Pool) -> LabelSet:
                 any(c.relevant and c.status in allowed for c in q.citations)
                 for q in labels.values()
             )
-            for tier, allowed in _TIERS.items()
+            for tier, allowed in TIER_STATUSES.items()
         },
         ambiguous_by_tier=dict(
             Counter(c.status.value for q in labels.values() for c in q.citations if c.ambiguous)

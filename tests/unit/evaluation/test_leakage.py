@@ -50,6 +50,8 @@ def test_evaluation_code_is_independent_of_providers_and_the_pinecone_adapter() 
     offenders = []
     for path in (APP / "evaluation").rglob("*.py"):
         for name in _imports(path):
+            if path.name == "openai_client.py" and name.split(".")[0] == "openai":
+                continue  # the one module allowed to import the provider SDK
             if any(name == bad or name.startswith(bad + ".") for bad in FORBIDDEN_IN_EVALUATION):
                 offenders.append(f"{path.relative_to(REPO)}: imports {name}")
     assert offenders == []

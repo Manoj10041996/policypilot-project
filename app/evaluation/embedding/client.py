@@ -20,11 +20,40 @@ Kind = Literal["chunk", "question", "validation"]
 
 
 class EmbeddingError(Exception):
-    """The provider returned something unusable."""
+    """The provider returned something unusable.
+
+    ``billed_tokens`` is the usage the provider reported for this attempt when a response arrived
+    (even an unusable one); ``None`` means unknown, and the budget keeps its conservative estimate.
+    """
+
+    def __init__(self, message: str, *, billed_tokens: int | None = None) -> None:
+        super().__init__(message)
+        self.billed_tokens = billed_tokens
 
 
 class TransientEmbeddingError(EmbeddingError):
-    """A failure worth retrying (timeout, rate limit, server error)."""
+    """A failure worth retrying (timeout, rate limit, server error).
+
+    ``retry_after`` is the delay in seconds the server asked for, when it sent one.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        retry_after: float | None = None,
+        billed_tokens: int | None = None,
+    ) -> None:
+        super().__init__(message, billed_tokens=billed_tokens)
+        self.retry_after = retry_after
+
+
+class InvalidResponseError(EmbeddingError):
+    """A response arrived but failed validation (count, order, dimension, values, model, usage)."""
+
+
+class RetryDeferredError(EmbeddingError):
+    """The server asked for a longer wait than the retry policy allows: stop, do not retry."""
 
 
 class EmbeddingFailedError(EmbeddingError):
@@ -57,6 +86,7 @@ class EmbeddingResponse:
     model: str
     vectors: npt.NDArray[np.float64]
     total_tokens: int
+    request_id: str | None = None
 
 
 class EmbeddingClient(Protocol):

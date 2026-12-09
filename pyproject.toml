@@ -10,6 +10,7 @@ dependencies = [
     "neo4j>=6.4.1,<7",
     # Vector arithmetic for the embedding evaluation (app/evaluation); already locked via LightRAG.
     "numpy>=2.5.5",
+    "openai==3.59.0",
     "openpyxl==3.1.5",
     "pdfplumber==0.11.11",
     "pydantic>=2.14.4",

@@ -127,11 +127,33 @@ def test_dry_run_needs_a_registered_split(
     assert code == 2 and "manifest" in err.lower()
 
 
-def test_the_provider_run_is_refused_until_a_client_is_approved_and_built(
+def test_run_requires_a_stage_and_previews_offline_by_default(
+    tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    isolated_settings_env: Path,
 ) -> None:
-    code, _, err = _run(capsys, "run")
-    assert code == 2 and "not implemented" in err.lower() and "approval" in err.lower()
+    with pytest.raises(SystemExit):
+        run_embedding_eval.main(["run"])  # --stage is required
+    capsys.readouterr()
+    from app.evaluation.split import write_manifest
+
+    world = make_world(tmp_path)
+    write_manifest(world.manifest, tmp_path / "split.json")
+    code, out, _ = _run(
+        capsys,
+        "run",
+        "--stage",
+        "availability",
+        "--dataset",
+        str(tmp_path / "questions.jsonl"),
+        "--catalog",
+        str(tmp_path / "catalog.sqlite"),
+        "--manifest",
+        str(tmp_path / "split.json"),
+    )
+    preview = json.loads(out)
+    assert code == 0 and preview["mode"].startswith("preview (offline)")
+    assert preview["stage"] == "availability" and len(preview["experiment_id"]) == 64
 
 
 def _dry_run_args(tmp_path: Path) -> list[str]:

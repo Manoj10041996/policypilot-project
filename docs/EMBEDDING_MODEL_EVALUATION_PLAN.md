@@ -285,3 +285,43 @@ they are implementation work for the step that builds the real provider client.
    would proceed within budget; that behaviour must be replaced by a stop).
 4. **Task 11.** The production formatting-preservation investigation (gold quotes carry formatting
    that the canonical text drops) stays pending under Task 11.
+
+## 13. Real OpenAI client infrastructure (implemented offline; nothing has been sent)
+
+* **SDK:** `openai==3.59.0` (PyPI, released 2026-11-24, `py3-none-any` wheel, Python >= 3.10 with
+  3.13 listed, not yanked); its transport is `httpx2` 2.18.0, which the project already locked as a
+  development dependency. The only lock additions are `openai` and `jiter` 0.19.0. The SDK is
+  imported in one module (`openai_client.py`).
+* **No hidden retries:** `max_retries=0`, an explicit `httpx2` client with `retries=0`,
+  `follow_redirects=False` and `trust_env=False`, a fixed approved `base_url` that no environment
+  variable can change, and a request hook that refuses any other scheme, host or path. One executor
+  attempt is exactly one HTTP request, and the executor is the only retrier. `Retry-After` is
+  honoured up to the allowed limit; a longer wait stops the run.
+* **Budget:** a durable, hash-chained, `fsync`-ed spend ledger records every attempt before it is
+  sent and is cumulative across the availability check, development, confirmation and resumed runs
+  (one ledger per experiment identity, lock-protected, fail-closed). Billed usage is recorded even
+  for an unusable response; unknown usage keeps the conservative reservation. The first batch of
+  each model is reserved at 1.5x and stops the run if the token estimate was more than 1.3x too low.
+* **Cache:** a run journal and cache manifest bound to the same experiment identity enforce the
+  cache-loss stop: missing or invalid completed vectors stop the run before any request, with no
+  automatic re-embedding; confirmation never re-embeds the corpus.
+* **Egress:** stage-specific allowlists of approved provenance and content hashes (eligible chunks,
+  the stage's own evaluable questions, the validation sample, or synthetic strings), not a scan for
+  gold values.
+* **Gate:** a paid call needs `--execute`, an approval file whose fields match the recomputed plan
+  exactly (endpoint, models, dimensions, configuration, prices, dataset, split, payload hash, stage,
+  budgets, expiry, retention and price verification dates, tokenizer), and the gate variable. Every
+  refusal happens before credentials are read or a client is built. The approval file is a local
+  safeguard, not cryptographic proof of authorisation. **Development and confirmation cannot pass
+  the gate until exact local token counting exists** (below).
+* **Availability check (not run):** 2 model lookups and 4 embedding requests on 3 synthetic strings
+  (about 38 estimated tokens per request): nominal $0.0000114, worst case $0.0000342 with two
+  retries (12 attempts), proposed stage cap $0.01 within the $1.00 cumulative cap.
+* **Sensitivity:** every report also gives metrics on fully matched questions and on exact-only and
+  exact-plus-whitespace labels; confirmation gives fully matched metrics for the selected candidate
+  and states that it supports an absolute claim only.
+* **Pending exact token counting (separate approval):** download `cl100k_base.tiktoken` once from
+  `https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken`, accept it only if its
+  SHA-256 is `223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7`, store it in a
+  dedicated `TIKTOKEN_CACHE_DIR`, count tokens locally (no network) and record the vocabulary hash
+  in the approval. Character-based estimates are not sufficient for strict budget enforcement.

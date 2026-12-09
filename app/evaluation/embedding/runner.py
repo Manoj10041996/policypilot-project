@@ -10,9 +10,12 @@
 
 import hashlib
 import json
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -22,15 +25,17 @@ from app.evaluation.embedding.budget import (
     DEFAULT_PRICES,
     BudgetEstimate,
     BudgetGuard,
+    Calibration,
     PlannedRequest,
     estimate_plan,
     estimate_tokens,
     plan_confirmation_stage,
     plan_development_stage,
-    plan_requests,
 )
 from app.evaluation.embedding.cache import (
+    CacheError,
     EmbeddingCache,
+    EmbeddingIdentity,
     api_identity,
     native_identity,
 )
@@ -54,8 +59,20 @@ from app.evaluation.embedding.derivation import (
     shorten,
     validate_derivation,
 )
-from app.evaluation.embedding.executor import EmbeddedBatch, embed_texts
-from app.evaluation.embedding.labels import LabelReport, LabelSet, QuestionLabels, build_labels
+from app.evaluation.embedding.executor import DEFAULT_MAX_RETRY_AFTER, EmbeddedBatch, embed_texts
+from app.evaluation.embedding.journal import (
+    CacheLostError,
+    Journal,
+    require_stage_cache,
+    verify_cache,
+)
+from app.evaluation.embedding.labels import (
+    TIER_STATUSES,
+    LabelReport,
+    LabelSet,
+    QuestionLabels,
+    build_labels,
+)
 from app.evaluation.embedding.metrics import (
     Interval,
     QuestionScore,
@@ -221,11 +238,13 @@ class DevelopmentResult:
     spent: Decimal
     tokens: int
     egress: dict[str, object]
+    sensitivity: dict[str, object]
 
     def to_dict(self) -> dict[str, object]:
         return {
             "run_id": self.run_id,
             "stage": "development",
+            "sensitivity": self.sensitivity,
             "chunks": self.chunks,
             "labels": self.labels.counts(),
             "n_scored": self.n_scored,
@@ -259,6 +278,7 @@ class ConfirmationResult:
     labels: LabelReport
     spent: Decimal
     egress: dict[str, object]
+    fully_matched: dict[str, float] | None = None  # sensitivity: fully matched questions only
 
 
 # --- shared building blocks ------------------------------------------------------------------
@@ -357,6 +377,34 @@ def _rank_and_score(
     return [score_question(r, q, by_id) for r, q in zip(ranked, labels, strict=True)], ranked
 
 
+@dataclass
+class StageContext:
+    """Optional real-run machinery around a stage: journal, retry delays, token counting."""
+
+    journal: Journal | None = None
+    stage: str = "development"
+    payload_sha256: str = ""
+    calibration: Calibration | None = None
+    count_tokens: Callable[[str], int] = estimate_tokens
+    sleep: Callable[[float], None] = time.sleep
+    max_retry_after: float = DEFAULT_MAX_RETRY_AFTER
+
+    def options(self, identity: EmbeddingIdentity, guard: BudgetGuard) -> dict[str, Any]:
+        journal = self.journal
+
+        def record(keys: Sequence[str]) -> None:
+            if journal is not None:
+                journal.record_batch(self.stage, identity, keys, guard.ledger_seq)
+
+        return {
+            "sleep": self.sleep,
+            "max_retry_after": self.max_retry_after,
+            "count_tokens": self.count_tokens,
+            "calibration": self.calibration,
+            "on_batch": record if journal is not None else None,
+        }
+
+
 def _embed_run(
     run: RunSpec,
     config: RunConfig,
@@ -367,23 +415,61 @@ def _embed_run(
     cache: EmbeddingCache,
     guard: BudgetGuard,
     ledger: EgressLedger,
-) -> tuple[EmbeddedBatch, EmbeddedBatch]:
+    context: StageContext,
+    embed_chunks: bool = True,
+) -> tuple[EmbeddedBatch | None, EmbeddedBatch]:
     identity = native_identity(config.provider, run.model, run.native_dimensions)
-    common = {
+    common: dict[str, Any] = {
         "identity": identity,
         "client": client,
         "cache": cache,
         "guard": guard,
         "ledger": ledger,
         "batch_size": config.batch_size,
+        **context.options(identity, guard),
     }
-    chunk_batch = embed_texts([EgressText.from_chunk(c) for c in pool.chunks], **common)  # type: ignore[arg-type]
-    question_batch = embed_texts([EgressText("question", q) for q in questions], **common)  # type: ignore[arg-type]
+    chunk_batch = (
+        embed_texts([EgressText.from_chunk(c) for c in pool.chunks], **common)
+        if embed_chunks
+        else None
+    )
+    question_batch = embed_texts([EgressText("question", q) for q in questions], **common)
     return chunk_batch, question_batch
 
 
 def _matrix(batch: EmbeddedBatch, texts: list[str]) -> _Matrix:
     return np.array([batch.vector(t) for t in texts])
+
+
+def _missing(texts: Sequence[str], identity: EmbeddingIdentity, cache: EmbeddingCache) -> list[str]:
+    return [t for t in texts if cache.get(identity, t) is None]
+
+
+def _load_chunk_vectors(
+    pool: Pool, identity: EmbeddingIdentity, cache: EmbeddingCache, journal: Journal | None
+) -> _Matrix:
+    """Chunk vectors from the cache only. Anything missing or invalid stops the run."""
+    if journal is not None:
+        require_stage_cache(journal, cache, "development", identity)
+    rows = []
+    missing = invalid = 0
+    for chunk in pool.chunks:
+        try:
+            vector = cache.get(identity, chunk.text)
+        except CacheError:
+            invalid += 1
+            continue
+        if vector is None:
+            missing += 1
+        else:
+            rows.append(vector)
+    if missing or invalid:
+        raise CacheLostError(
+            f"{missing} chunk embeddings are missing and {invalid} are invalid for "
+            f"{identity.model}; nothing was re-embedded. Request separate approval, with a fresh "
+            "estimate, before re-embedding."
+        )
+    return np.array(rows)
 
 
 # --- development stage -----------------------------------------------------------------------
@@ -399,28 +485,68 @@ def run_development(
     guard: BudgetGuard,
     config: RunConfig,
     ledger: EgressLedger | None = None,
+    context: StageContext | None = None,
 ) -> DevelopmentResult:
+    context = context or StageContext()
     dev = development_dataset(dataset, manifest)
     pool, label_set, questions = _prepare(dev, pool_texts, config)
     ledger = ledger or EgressLedger()
     chunk_texts = _unique([c.text for c in pool.chunks])
+    question_texts = _unique(questions)
     validation_texts = select_validation_sample(chunk_texts, config.validation_size)
-    plan = plan_development_stage(
-        chunk_texts=chunk_texts,
-        question_texts=_unique(questions),
-        validation_texts=validation_texts,
-        models=[r.model for r in config.runs],
-        batch_size=config.batch_size,
-    )
+
+    identities = [
+        native_identity(config.provider, r.model, r.native_dimensions) for r in config.runs
+    ]
+    api_identities = {
+        c.model: api_identity(config.provider, c.model, c.dimensions)
+        for c in config.candidates
+        if c.id in config.index_candidate_ids
+    }
+    journal = context.journal
+    if journal is not None:
+        state = journal.stage_state("development")
+        if state == "completed":
+            for identity in [*identities, *api_identities.values()]:
+                require_stage_cache(journal, cache, "development", identity)
+        elif state == "in_progress":  # resumed: everything already written must still be there
+            for identity in [*identities, *api_identities.values()]:
+                verify_cache(cache, identity, journal.written_keys(identity), context="resume")
+
+    # The plan covers only what is not cached yet, so a resumed run budgets only what is left.
+    plan: list[PlannedRequest] = []
+    for run, identity in zip(config.runs, identities, strict=True):
+        api_for_run = api_identities.get(run.model)
+        plan += plan_development_stage(
+            chunk_texts=_missing(chunk_texts, identity, cache),
+            question_texts=_missing(question_texts, identity, cache),
+            validation_texts=(
+                _missing(validation_texts, api_for_run, cache) if api_for_run else []
+            ),
+            models=[run.model],
+            batch_size=config.batch_size,
+            count_tokens=context.count_tokens,
+        )
     estimate = guard.preflight(plan)  # before the first request
+    if journal is not None:
+        journal.begin_stage("development", context.payload_sha256, guard.ledger_seq)
 
     tokens = 0
     validations: list[DerivationValidation] = []
     native: dict[str, tuple[_Matrix, _Matrix]] = {}
     for run in config.runs:
         chunk_batch, question_batch = _embed_run(
-            run, config, pool, questions, client=client, cache=cache, guard=guard, ledger=ledger
+            run,
+            config,
+            pool,
+            questions,
+            client=client,
+            cache=cache,
+            guard=guard,
+            ledger=ledger,
+            context=context,
         )
+        assert chunk_batch is not None
         tokens += chunk_batch.tokens + question_batch.tokens
         native[run.model] = (
             _matrix(chunk_batch, [c.text for c in pool.chunks]),
@@ -429,14 +555,16 @@ def run_development(
         for candidate in (c for c in config.candidates if c.model == run.model):
             if candidate.id not in config.index_candidate_ids:
                 continue
+            api_id = api_identities[run.model]
             api = embed_texts(
                 [EgressText("validation", t) for t in validation_texts],
-                identity=api_identity(config.provider, run.model, candidate.dimensions),
+                identity=api_id,
                 client=client,
                 cache=cache,
                 guard=guard,
                 ledger=ledger,
                 batch_size=config.batch_size,
+                **context.options(api_id, guard),
             )
             tokens += api.tokens
             derived = np.array(
@@ -451,18 +579,23 @@ def run_development(
             )
             validations.append(result)
             require_validated([result])  # stop: no scoring on an unvalidated derivation
+    if journal is not None and journal.stage_state("development") != "completed":
+        journal.complete_stage(
+            "development", [*identities, *api_identities.values()], guard.ledger_seq
+        )
 
     evaluable = [i for i in label_set.report.evaluable_ids]
     labels = [label_set.labels[i] for i in evaluable]
     qtypes = [dev.gold[i].qtype for i in evaluable]
     scores: dict[str, list[QuestionScore]] = {}
+    rankings: dict[str, list[tuple[str, ...]]] = {}
     strict: dict[str, dict[str, float]] = {}
     for candidate in config.candidates:
         chunk_native, query_native = native[candidate.model]
-        scores[candidate.id], ranked = _rank_and_score(
+        scores[candidate.id], rankings[candidate.id] = _rank_and_score(
             candidate, config, pool.chunks, chunk_native, query_native, labels
         )
-        strict[candidate.id] = _strict_recall10(ranked, labels)
+        strict[candidate.id] = _strict_recall10(rankings[candidate.id], labels)
     metrics = {cid: aggregate(s) for cid, s in scores.items()}
     hits = {cid: np.array([s.hit10 for s in items]) for cid, items in scores.items()}
     comparisons = {
@@ -500,7 +633,59 @@ def run_development(
         spent=guard.spent,
         tokens=tokens,
         egress=ledger.summary(),
+        sensitivity=_sensitivity(config, pool.chunks, rankings, labels),
     )
+
+
+def _sensitivity(
+    config: RunConfig,
+    chunks: tuple[Chunk, ...],
+    rankings: dict[str, list[tuple[str, ...]]],
+    labels: list[QuestionLabels],
+) -> dict[str, object]:
+    """Retrieval metrics on subsets with stricter evidence: reported beside, never instead of, the
+    main results, and never used for the decision rule.
+
+    * ``fully_matched``: questions whose every citation produced a label (no partial questions).
+    * ``exact_only`` / ``exact_plus_whitespace``: labels rebuilt from citations matched at those
+      tiers only, for the questions that still have a label.
+    """
+    by_id = {c.chunk_id: c for c in chunks}
+    subsets: dict[str, tuple[list[int], list[QuestionLabels]]] = {
+        "fully_matched": (
+            [n for n, q in enumerate(labels) if q.fully_matched],
+            labels,
+        )
+    }
+    for tier in ("exact", "exact_plus_whitespace"):
+        restricted = [q.restricted(TIER_STATUSES[tier]) for q in labels]
+        name = "exact_only" if tier == "exact" else tier
+        subsets[name] = ([n for n, q in enumerate(restricted) if q.evaluable], restricted)
+    out: dict[str, object] = {}
+    for name, (indices, subset_labels) in subsets.items():
+        entry: dict[str, object] = {"n": len(indices)}
+        scored: dict[str, list[QuestionScore]] = {}
+        if indices:
+            for cid, ranked in rankings.items():
+                scored[cid] = [score_question(ranked[i], subset_labels[i], by_id) for i in indices]
+            entry["candidates"] = {cid: aggregate(items) for cid, items in scored.items()}
+        if len(indices) >= 2:
+            hits = {cid: np.array([s.hit10 for s in items]) for cid, items in scored.items()}
+            comparisons = {
+                key: paired_bootstrap(
+                    hits[a],
+                    hits[b],
+                    resamples=config.bootstrap_resamples,
+                    seed=config.bootstrap_seed,
+                )
+                for key, (a, b) in COMPARISONS.items()
+            }
+            entry["comparisons"] = {k: v.to_dict() for k, v in comparisons.items()}
+            entry["small_vs_large_sensitivity_only"] = classify_small_vs_large(
+                comparisons["B_minus_A"]
+            ).value
+        out[name] = entry
+    return out
 
 
 def _strict_recall10(
@@ -549,7 +734,9 @@ def run_confirmation(
     guard: BudgetGuard,
     config: RunConfig,
     out_dir: Path,
+    context: StageContext | None = None,
 ) -> ConfirmationResult:
+    context = context or StageContext(stage="confirmation")
     if not isinstance(frozen, FrozenSelection):
         raise IsolationError("confirmation needs a frozen selection")
     if frozen.config_hash != config.config_hash():
@@ -566,28 +753,39 @@ def run_confirmation(
     candidate = _candidate(config, frozen.candidate)
     run = RunSpec(candidate.model, config.native_dimensions(candidate.model))
     identity = native_identity(config.provider, run.model, run.native_dimensions)
-    missing = [c.text for c in pool.chunks if cache.get(identity, c.text) is None]
-    plan: list[PlannedRequest] = plan_confirmation_stage(
-        _unique(questions), model=run.model, batch_size=config.batch_size
+    # Corpus vectors come from the cache only; if any is missing or invalid, stop (no re-embed).
+    chunk_matrix = _load_chunk_vectors(pool, identity, cache, context.journal)
+    plan = plan_confirmation_stage(
+        _missing(_unique(questions), identity, cache),
+        model=run.model,
+        batch_size=config.batch_size,
+        count_tokens=context.count_tokens,
     )
-    if missing:
-        plan.append(
-            plan_requests(
-                "chunks (cache misses)", run.model, _unique(missing), batch_size=config.batch_size
-            )
-        )
     guard.preflight(plan)
+    if context.journal is not None:
+        context.journal.begin_stage("confirmation", context.payload_sha256, guard.ledger_seq)
     ledger = EgressLedger()
-    chunk_batch, question_batch = _embed_run(
-        run, config, pool, questions, client=client, cache=cache, guard=guard, ledger=ledger
+    _, question_batch = _embed_run(
+        run,
+        config,
+        pool,
+        questions,
+        client=client,
+        cache=cache,
+        guard=guard,
+        ledger=ledger,
+        context=context,
+        embed_chunks=False,
     )
+    if context.journal is not None and context.journal.stage_state("confirmation") != "completed":
+        context.journal.complete_stage("confirmation", [identity], guard.ledger_seq)
     evaluable = list(label_set.report.evaluable_ids)
     labels = [label_set.labels[i] for i in evaluable]
     scores, _ = _rank_and_score(
         candidate,
         config,
         pool.chunks,
-        _matrix(chunk_batch, [c.text for c in pool.chunks]),
+        chunk_matrix,
         _matrix(question_batch, questions),
         labels,
     )
@@ -603,6 +801,7 @@ def run_confirmation(
         if len(hits) >= 2
         else None
     )
+    full = [s for s, q in zip(scores, labels, strict=True) if q.fully_matched]
     result = ConfirmationResult(
         candidate=frozen.candidate,
         n_scored=len(scores),
@@ -613,6 +812,7 @@ def run_confirmation(
         labels=label_set.report,
         spent=guard.spent,
         egress=ledger.summary(),
+        fully_matched=aggregate(full) if full else None,
     )
     out_dir.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -620,6 +820,8 @@ def run_confirmation(
         "candidate": result.candidate,
         "n_scored": result.n_scored,
         "metrics": result.metrics,
+        "fully_matched_metrics": result.fully_matched,
+        "claim": "absolute performance of the selected configuration; not a model comparison",
         "recall10_interval": None if interval is None else interval.to_dict(),
         "development_recall10": result.development_recall10,
         "investigate": result.investigate,
