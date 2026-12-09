@@ -529,7 +529,7 @@ Pinecone call, no indexing or retrieval, no Neo4j wiring. Full contract and risk
 6. Not in this task: the real adapter (Pinecone SDK, namespaces, dimensions, scores, deletion,
    restart, version isolation), the Neo4j graph adapter, KV/status storage tests, indexing.
 
-### Task 17 — Pinecone vector storage adapter (branch `feat/pinecone-vector-storage`; offline and live verification complete; **not yet committed**)
+### Task 17 — Pinecone vector storage adapter (completed; commit `b9378fb`, integrated with the embedding evaluation by `42e7945`, `--no-ff` merge `27e16dd`; pushed, CI run 48380892502 success)
 
 Plan and design refinements approved by the user (2026-12-09); decisions D87–D98. Offline
 implementation is done and verified; the seven live smoke tests then passed on the one permanent
@@ -651,7 +651,7 @@ index). Full contract: `docs/PINECONE_ADAPTER_CONTRACT.md`.
     imported, which production code may want to account for (not changed here). Verification:
     `scripts.check` 1332 passed, 10 skipped, 14 deselected, format, lint, types and tests PASS.
 
-### Embedding model evaluation (branch `feat/embedding-eval-infrastructure`, worktree `C:\policypilot-embedding-eval`; commits `e462944`, `772dd60`; not merged, not pushed)
+### Embedding model evaluation (branch `feat/embedding-eval-infrastructure`, worktree `C:\policypilot-embedding-eval`; commits `e462944`, `772dd60`, `b179a41`; merged into `main` with Task 17 by `27e16dd` and pushed; the branch and worktree are kept)
 
 Experiment `5ac1b7964b465e7d` (frozen split 83 development / 34 held-out questions; plan in
 `docs/EMBEDDING_MODEL_EVALUATION_PLAN.md`). Every figure below is read from artifacts under
@@ -1193,6 +1193,21 @@ integration tests.
 | Not run | live Pinecone, LLM, embedding or paid calls (none exist); AI evaluation (no harness); `pytest -m ocr` |
 | Limitations | The adapter is a contract skeleton, not an operational backend; registration relies on LightRAG's private registries; the real adapter, Neo4j graph adapter, KV/status storage tests and indexing remain; the live Neo4j tests and data-dependent tests run only locally |
 
+### Task 17 post-merge verification
+
+| Check | Result |
+|:--|:--|
+| Commits | `b9378fb` `feat: implement and live-verify the Pinecone vector storage adapter` on `feat/pinecone-vector-storage` (26 files, +5,953 / −325); `b179a41` (embedding evaluation status record) on `feat/embedding-eval-infrastructure`; both branches kept, the evaluation worktree kept and clean |
+| Integration | `git merge --no-ff feat/embedding-eval-infrastructure` into `feat/pinecone-vector-storage` → `42e7945`; one conflict, `docs/DEVELOPMENT_STATUS.md` (kept both sections and decisions D87–D106 in order); `pyproject.toml` and `uv.lock` merged cleanly and the merged lock was byte-identical to a regenerated one; the two untracked evaluation files were backed up (identical `evaluation.md`; older plan draft) under the ignored `artifacts/backups/` |
+| Merge to `main` | `git merge --no-ff feat/pinecone-vector-storage` → `27e16dd` (parents `833f71c`, `42e7945`; tree identical to the feature tip) |
+| Post-merge local (`main`, Windows, uv 0.11.4) | `uv lock --check` exit 0 (102 packages); `uv sync --locked` exit 0; `scripts.check` all 4 PASS, **1721 passed, 11 skipped, 14 deselected**, 1 warning; leakage, egress, gate and production-boundary tests passed (178 when run alone) |
+| Secret scan | 211 tracked files: no real value of `OPENAI_API_KEY`, `PINECONE_API_KEY` or `NEO4J_PASSWORD`; only two test fakes match the patterns; `.env` and `artifacts/` are untracked |
+| Push | `833f71c..27e16dd` to `origin/main` (10 commits, no force); remote `Manoj10041996/policypilot-project`; `main` = `origin/main` |
+| GitHub Actions, `main` | Run [48380892502](https://github.com/Manoj10041996/policypilot-project/actions/runs/48380892502) for `27e16dd` (push): **success** in about 1 minute; job "Offline quality checks": set up job, checkout, set up uv, install Python, verify lockfile, install locked dependencies, run offline quality checks, post steps and complete job all success. The `pages-build-deployment` run 48380890630 also succeeded |
+| Dependencies | `pinecone==10.3.0` (with `h2` 4.4.1, `hpack` 4.2.0, `hyperframe` 6.1.0, `msgspec` 0.22.0, `orjson` 3.13.0), `openai==3.59.0` (`jiter` 0.19.0), `tiktoken==0.14.0`, `numpy==2.5.5`, `lightrag-hku==1.5.8`; no unrelated upgrade |
+| Not run | paid embedding evaluation or live Pinecone calls after the merge (nothing relevant changed); the private delete-LSN diagnostic; `pytest -m ocr`; AI evaluation of answers (no answer path exists) |
+| Limitations | Section 3, Task 17 item 14 and the evaluation section: synthetic-vector smoke only (no real embeddings, bulk-load cost or rate limits verified); the 404 on deleting a missing namespace and the delete LSN header are not individually confirmed; lightrag loads the working directory's `.env` into `os.environ` on import; the held-out split is spent; indexing, retrieval, the Neo4j graph adapter, KV/status storage tests and the agent do not exist yet |
+
 ## 6. Pending work
 
 | Item | When |
@@ -1206,7 +1221,8 @@ integration tests.
 | Authority resolution: the rule table (`[rule_from, rule_to)`, scope, correction history), precedence by authority, scope, effective dates and explicit overrides (never recency alone), and conflict detection; replaces the provisional prefix tiers (D68) | Conflict / answers — needs a plan and approval |
 | Task 11 — normalize canonical text and fingerprint content (Task 09 done; plan to be revisited for the whole corpus, including OCR eligibility per D57, and approved before implementation) | Parsing/catalog — awaiting plan approval |
 | Task 12 — scope unresolved until the original roadmap is reconciled with these task numbers (user decision 2026-12-09). Do not repeat Task 10 (metadata extraction and registry reconciliation, done); an untracked `plan-review/` note maps roadmap prompt 12 to that work | Awaiting roadmap reconciliation |
-| `.claude/settings.json`, `.claude/hooks/check_command.py`, `.claude/rules/evaluation.md`, `.claude/rules/frontend.md` (`ingestion.md` supplied 2026-12-07) | When supplied by the user |
+| `.claude/settings.json`, `.claude/hooks/check_command.py`, `.claude/rules/frontend.md` (`ingestion.md` supplied 2026-12-07; `evaluation.md` committed with `27e16dd`) | When supplied by the user |
+| Private Pinecone delete-LSN diagnostic (`tests/integration/test_pinecone_delete_lsn_diagnostic.py`): deferred and unapproved; its gate `POLICYPILOT_PINECONE_DELETE_LSN_DIAGNOSTIC` must be renamed (the strict settings loader rejects unknown `POLICYPILOT_*` names) before it can run | Only if the delete-LSN design question is reopened |
 
 ## 7. Unresolved issues and risks
 
@@ -1352,7 +1368,7 @@ integration tests.
 | Evaluation skeleton | `app/evaluation/`, `scripts/run_evaluation.py` | Foundation |
 | Normalization/fingerprinting (required before retrieval indexing; the version catalog exists, D62–D70) | `app/ingestion/` | Parsing/catalog |
 | Baseline lifecycle derivation and persisted eligibility (pure eligibility rules exist, D71–D80) | `app/lifecycle/`, `app/storage/` | Parsing/catalog |
-| Pinecone LightRAG adapter (implemented; verified offline and by seven live smoke tests, Task 17; commit pending), Neo4j graph adapter (the Neo4j container exists, Task 15) | `app/storage/` | Storage compatibility |
+| Pinecone LightRAG adapter (implemented; verified offline and by seven live smoke tests, Task 17; merged and pushed, CI success), Neo4j graph adapter (the Neo4j container exists, Task 15) | `app/storage/` | Storage compatibility |
 | Indexing and retrieval | `app/retrieval/`, `app/knowledge_graph/`, `scripts/ingest.py` | Indexing/retrieval |
 | Deadline, SQL and regulation tools | `app/tools/` | Tools |
 | Agent, answer generation, citation validation | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
