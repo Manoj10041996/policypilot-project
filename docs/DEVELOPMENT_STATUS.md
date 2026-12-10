@@ -1,6 +1,11 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-09 (Task 16 — LightRAG Pinecone adapter contract: commit `dd18f69`, `--no-ff` merge `63eb43c` on `main`; post-merge `scripts.check` all 4 PASS on Windows, 1016 passed, 10 skipped, 6 deselected; 51 contract tests pass locally and in Linux CI; pushed, CI run 48269989662 success. Previous: Task 15 merged `1230b24`, CI run 48262399403 success).
+Last verified: 2026-12-09 (Task 18 — graph and KV integration: implemented and verified offline and
+against the local Neo4j container on branch `feat/graph-kv-integration` from `main` at `e0f76b1`;
+not yet merged or pushed. Previous: Task 17 — Pinecone vector storage adapter, completed, commit
+`b9378fb`, integrated with the embedding evaluation by `42e7945`, `--no-ff` merge `27e16dd`,
+documentation `e0f76b1`; pushed, CI run 48381618724 success. Task 16 — LightRAG Pinecone adapter
+contract: commit `dd18f69`, `--no-ff` merge `63eb43c`; pushed, CI run 48269989662 success).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -16,7 +21,12 @@ scanned PDFs, read-only metadata extraction and registry reconciliation), pushed
 Task 09B is a restricted capability: its implementation is complete but its accuracy targets
 failed (D57). Task 13, the SQLite version catalog (identity, provenance, path history, canonical
 text; D62–D70), is merged and pushed (`f7c340c`). Task 14, pure version and lifecycle
-eligibility primitives (D71–D80), is merged and pushed (`7195b4c`).
+eligibility primitives (D71–D80), is merged and pushed (`7195b4c`). Task 15, the Neo4j container
+(D81–D83), and Task 16, the Pinecone adapter contract (D84–D86), are merged and pushed. Task 17,
+the real Pinecone vector adapter and the embedding-model evaluation (D87–D106), is merged and
+pushed. Task 18, native Neo4j graph storage for LightRAG, the Neo4j database guard, and
+code-only (no LLM) lineage and regulation links checked against the catalog (D107–D116), is
+implemented and verified on branch `feat/graph-kv-integration`, not yet merged.
 No normalization, baseline lifecycle derivation, release application, rule table, authority
 rules, indexing, retrieval or answering exists yet; Task 11 (normalization and fingerprinting) awaits plan approval and is
 required before any retrieval indexing.
@@ -720,6 +730,151 @@ Experiment `5ac1b7964b465e7d` (frozen split 83 development / 34 held-out questio
     locally); `POLICYPILOT_EMBEDDING_MODEL=text-embedding-3-large`. The index tags, the Pinecone
     smoke test and any indexing remain pending separate approval. *(Superseded after this section was written: the index was created and the seven live smoke tests passed; see Task 17, items 10–13.)*
 
+### Task 18 — Graph and KV integration (implemented on branch `feat/graph-kv-integration` from `main` at `e0f76b1`; not yet merged)
+
+Plan approved by the user (2026-12-09) with eight safeguards; decisions D107–D116. Native Neo4j
+graph storage for LightRAG, a database guard that stops the module's own silent fallback, and
+code-only (no LLM) lineage and regulation links that resolve against the version catalog. No
+retrieval wiring, no bulk real-corpus indexing, no new infrastructure.
+
+1. **The silent-fallback risk and the guard.** LightRAG 1.5.8's Neo4j storage reads its database
+   name from `NEO4J_DATABASE`, defaulting to a name derived from its own internal namespace
+   (`chunk_entity_relation` → `chunk-entity-relation`) when unset; on Community Edition, a missing
+   database makes it attempt `CREATE DATABASE`, fail, and silently fall back to the server's
+   default database — exactly the kind of fallback CLAUDE.md §2 forbids. `app/storage/
+   lightrag_stores.py` adds `prepare_neo4j_environment` (sets `NEO4J_DATABASE` explicitly from
+   `Settings`, refuses to start if `NEO4J_WORKSPACE` is already set in the environment, since that
+   variable silently overrides the constructor's workspace too), `verify_graph_database` (one read
+   against the configured database before LightRAG starts; a missing database is refused, never
+   created, never retried against another database) and `assert_graph_bound` (confirms, after
+   `initialize_storages()`, that the storage actually bound to the configured database rather than
+   a fallback). New settings `NEO4J_DATABASE` (validated: 3–63 lowercase letters/digits/dots/
+   dashes, starting with a letter — Neo4j's own naming rule), `POLICYPILOT_LIGHTRAG_DIR`,
+   `POLICYPILOT_LIGHTRAG_WORKSPACE` (validated: lowercase letters/digits/underscore, starting with
+   a letter; no path separator, so never a traversal risk).
+2. **Reproduced live, without the guard.** An early draft of the PP*-exclusion live test (item 9)
+   omitted `prepare_neo4j_environment`/`assert_graph_bound` and reproduced the exact failure the
+   guard exists to prevent: the log shows `Database chunk-entity-relation ... not found`, `This
+   Neo4j instance does not support creating databases ... Fallback to use the default database`,
+   `Connected to None`. No exception was raised and the insert still reported success. This is
+   empirical confirmation that the risk described in item 1 is real on this exact pinned version,
+   not a theoretical reading of the source.
+3. **`app/knowledge_graph/`, a new package:** `models.py` (`GraphLink`/`UnresolvedLink`, the three
+   relations this task builds — `REPLACES`, `SUPERSEDES`, `CITES_REGULATION`; `RETIRED_BY` and
+   `CHANGES_RULE` need release events and are deferred to the releases task — and `verify_link`,
+   which re-checks a link's quote, offsets and canonical-text hash against the actual document
+   before anything may trust it); `lineage.py` (reads a version's own "Document Control"
+   `Replaces`/`Supersedes` table rows, resolves each named target against the catalog's known
+   versions/documents, and reports anything else — an unparseable value, a self-reference, a
+   target not in the catalog, non-quotable OCR text — as **unresolved**, never downgraded to a
+   weaker link); `regulation_links.py` (finds "12 CFR 1005.11(c)", "§1026.13", "Regulation E",
+   "12 CFR Part 1005" and the like, checked against the supplied `versions_index.csv`);
+   `provenance.py` (traces a LightRAG entity/relationship to the `(doc_id, version)` keys that
+   support it, reading only the dedicated chunk-tracking KV rows LightRAG maintains — never the
+   merged entity/relation description text, per CLAUDE.md §5 — and flags when it must fall back to
+   the graph node's own, possibly `max_source_ids_per_entity`-truncated, view); `lineage_store.py`
+   (writes/reads/deletes this evidence in Neo4j under distinct `PP*` node labels, every node and
+   edge carrying an explicit `workspace` property that every read, delete and drop filters on, so
+   one workspace's lineage can never see, affect or be affected by another's — isolation by
+   property, not by label alone, confirmed live with two workspaces using identically-valued
+   keys). Writes are idempotent (`MERGE` keyed on a deterministic `claim_id`).
+4. **Tests, written first.** Offline: `test_lightrag_stores.py` (12 cases: storage options, the
+   database guard, a fake driver/session), `test_lineage_links.py` (24), `test_regulation_links.py`
+   (18), `test_lineage_store.py` (10, Cypher construction against a fake driver — behavior is
+   proven live), `test_lightrag_lifecycle.py` (9, a real LightRAG over `JsonKVStorage`/
+   `JsonDocStatusStorage`/`NetworkXStorage`/`NanoVectorDBStorage` and a marker-based fake
+   extraction LLM in `tests/unit/lightrag_fakes.py` — restart recovery, a crash left `PROCESSING`,
+   identical text across two versions, `ainsert`'s content-hash dedup trap, deletion preserving a
+   surviving version's entities/relationships/cache, provenance truncation). Corpus-dependent:
+   `tests/integration/test_lineage_corpus.py` (3, builds its own catalog, never touches
+   `p1-policypilot/`). Live (local Neo4j container only): `tests/integration/
+   test_neo4j_graph_live.py` (7). 83 new tests in total.
+5. **Real-corpus lineage and regulation link counts** (from `test_lineage_corpus.py`, exact and
+   checked, not sampled): of the catalog's 338 versions, 336 have canonical text (2 are blocked
+   identity collisions, D64). **Lineage:** 56 resolved links, 35 explicit "no predecessor"
+   statements (`New`/`None`), 1 unresolved. **Regulation references:** 450 resolved links, 52
+   unresolved, every one of them inside the 7 OCR-sourced (`recognized_only`) versions, consistent
+   with D57. Zero `verify_link` failures across every resolved link.
+6. **The one unresolved lineage reference is the known identity collision, proven live.**
+   `DOP-210@v3`'s own text reads `Supersedes | DOP-210 v2 (2019-04-01)`, but `DOP-210@v2` is one of
+   the two `blocked_identity_collision` versions from Task 13 (two files with different bytes both
+   claiming that identity) and so has no canonical text and is not in the catalog's known
+   versions. The extractor reports this unresolved, naming `DOP-210@v2` and the exact quote,
+   rather than silently linking to the bare document `DOP-210` (safeguard 4).
+7. **Live Neo4j verification** (local container, already running from Task 15; all 7 tests
+   passed): the configured database (`neo4j`) verifies cleanly; a deliberately wrong database name
+   fails with a named `GraphDatabaseError` and `SHOW DATABASES` afterward confirms it was never
+   created (safeguard 1); two lineage workspaces using the *identical* source/target key strings
+   stay fully isolated — deleting one's data via `delete_version`/`drop_workspace` never touches
+   the other's (safeguard 2); a real LightRAG instance against the real container: insert two
+   versions, "restart" with a fresh instance over the same workspace/database and read back
+   identical data, trace a shared entity to both versions, delete one version, confirm the shared
+   entity narrows to the survivor while the version-unique entity disappears (native Neo4j restart
+   recovery, deletion and provenance — the task's own "Done" criterion).
+8. **PP* exclusion from LightRAG's own graph queries, proven against a deliberate key collision**
+   (safeguard 2 / item 9). A PP* lineage node whose `key` is the literal string `"Acme"` — the same
+   string as a real LightRAG entity's `entity_id` in the same database — was written via
+   `lineage_store.write_links`, and LightRAG's own `get_node`, `node_degree`, `edge_degree` and
+   `get_all_labels` were compared before and after: byte-for-byte identical. This holds because
+   `MERGE` matches Neo4j nodes by label *and* properties together; a `PPVersion`-labelled node can
+   never be the same physical node as one carrying LightRAG's workspace label, regardless of a
+   coincidentally equal property value. Verified by direct comparison, not by this argument alone.
+9. **Three cleanup gaps found and fixed in the live test, not in production code.** LightRAG's
+   `Neo4JStorage.drop()` deletes a workspace's nodes and edges but not the indexes it created for
+   that label on `initialize()` — one range index on `entity_id`, one full-text index. Both were
+   found left behind by the test's own first (failed) runs; the live tests now look them up by
+   label via `SHOW INDEXES` (never by guessing a name) and drop them explicitly, and the test
+   re-verifies afterward that none remain. A third gap (D116, found during user review): the
+   restart-recovery test originally cleaned up only inside its second ("restart") LightRAG
+   instance's `finally`, so a failure before that second instance was ever built — for example
+   inside the first instance's own work — would have left data behind. Fixed to one outer
+   `try`/`finally` keyed only on the test's randomly generated label, and proven by deliberately
+   injecting a failure before the second instance was built: 0 nodes and 0 indexes remained
+   afterward, then the injection was reverted byte-for-byte (diffed against a backup) and the test
+   re-confirmed green. Independently confirmed after every run (including the injected-failure
+   run): 0 nodes, only Neo4j's two permanent system `LOOKUP` indexes remain, databases still only
+   `neo4j`/`system`, container unchanged and healthy.
+10. **Confirmed, empirically, against the pinned LightRAG implementation (safeguard 3):** two
+    document-versions with byte-identical text get distinct chunk ids and distinct `full_docs`
+    rows when inserted with `ainsert_custom_chunks` (chunk ids hash `(doc_key, content)`), and each
+    is independently traceable by `entity_provenance`/`relation_provenance`. Plain `ainsert`
+    deduplicates by content hash **across the whole batch, regardless of distinct explicit
+    `ids`**: a second version with the same text as an already-processed one is silently recorded
+    as a `FAILED`, `dup-*` entry and is **never processed** — confirmed with a dedicated regression
+    test. **Future ingestion work must use `ainsert_custom_chunks` (or an equivalent
+    per-document-scoped insert), never plain `ainsert`, for document-version identities, because
+    two versions of a document can legitimately share identical text** (an unchanged section
+    carried forward, for example).
+11. **The LLM-response cache's identity is narrower than chunk identity (safeguard 5/6, a
+    documented limitation, not a defect).** A chunk's id is scoped to `(doc_key, content)` and so
+    differs between two versions even when their text is identical, but LightRAG's extraction
+    *cache* key is derived from the extraction **prompt** — the chunk's content alone — so two
+    versions with byte-identical text share one cache entry (confirmed: both versions' `llm_cache_
+    list` name the identical key). Deleting one such version with `delete_llm_cache=True` (never
+    the default) can therefore evict that shared cache entry even though the surviving version's
+    own `text_chunks` row still lists it — confirmed and asserted by a dedicated test. The
+    surviving version's actual stored entities, relationships, graph edges and vectors are
+    unaffected either way, by direct assertion, in both this test and the general deletion test.
+    **Future ingestion work must keep the default `delete_llm_cache=False` unless it first
+    confirms no surviving version shares the exact text of the version being deleted.**
+12. **Shared relationships, not just shared entities, survive a deletion with provenance intact**
+    (point 3 of the user's follow-up review): two versions both supporting the relationship
+    `Acme→Ledger` — deleting one leaves the edge in the graph and narrows `relation_provenance` to
+    exactly the surviving version, never losing the edge and never still naming the deleted
+    version. Document-status rows are removed on deletion too: `doc_status.get_by_id` for the
+    deleted version returns `None` afterward, confirmed for both an `ainsert_custom_chunks`
+    document and the shared-relationship case.
+13. **Verification:** `scripts.check` all 4 PASS, **1806 passed**, 11 skipped, 21 deselected
+    (`live`/`ocr`); the 7 live Neo4j tests pass locally; the corpus-dependent lineage test passes
+    against the real reference corpus (~64 s to build its own catalog). `ruff format`, `ruff check`
+    and `mypy app scripts` (strict) all pass.
+14. **Not in this task:** retrieval or indexing wiring, bulk real-corpus indexing into LightRAG,
+    `RETIRED_BY`/`CHANGES_RULE` edges (need release events), a change-feed processor, a CLI.
+    Pinecone was not exercised here (Task 17's own concern; the offline lifecycle tests use
+    `NetworkXStorage`/`NanoVectorDBStorage` instead, a user-approved decision to keep the two
+    tasks' claims separable). `app/knowledge_graph/lineage_store.py` has no offline *behavioral*
+    test (only query construction against a fake driver); its correctness rests on the live run.
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -831,6 +986,16 @@ Experiment `5ac1b7964b465e7d` (frozen split 83 development / 34 held-out questio
 | D104 | Tests that assert absent credentials or an absent index name use `isolated_settings_env`: importing `lightrag` copies the working directory's `.env` into `os.environ` and `_env_file=None` does not stop the environment source | User approval 2026-12-09; tests only |
 | D105 | After a filter deletion the surviving records are verified by exact ID and by their own synthetic vectors; a similarity query with the fixed probe vector cannot meet the 0.2 threshold and is not used for presence checks | User approval 2026-12-09; tests only |
 | D106 | Live smoke verification is accepted: 7 passed, all six test namespaces cleaned up, index `policypilot` unchanged and empty; the private delete-LSN diagnostic remains deferred | User acceptance 2026-12-09 |
+| D107 | `NEO4J_DATABASE` is always set explicitly (never left to LightRAG's own namespace-derived default) and verified by one read against the real server before LightRAG starts; a missing database is refused, never created and never retried against another database; `NEO4J_WORKSPACE` already set in the environment refuses startup (it silently overrides the constructor's workspace) | Task 18 safeguard 1; reproduced live without the guard (item 2) |
+| D108 | PolicyPilot's own lineage/regulation graph uses distinct `PP*` Neo4j node labels, never LightRAG's entity labels, and every node and edge also carries an explicit `workspace` property that every read, delete and drop filters on — isolation by property, not by label alone | Task 18 safeguard 2; verified live with colliding key values across workspaces and against a real LightRAG entity |
+| D109 | Lineage/regulation evidence (`GraphLink`) never carries a validity interval, status or eligibility flag; `verify_link` re-checks quote, offsets and canonical-text hash against the actual document before any link may be trusted | Task 18 safeguard 5; CLAUDE.md §4 |
+| D110 | A lineage target named in the text but not resolvable in the catalog (an unparseable value, a self-reference, a missing/collided version or document, non-quotable OCR text) is reported `unresolved` with its reason and quote; it is never silently linked to a weaker target (for example the bare document when a named version is missing) | Task 18 safeguard 4; proven on the real `DOP-210@v3`→`DOP-210@v2` identity-collision case |
+| D111 | Document-version identities must be inserted with `ainsert_custom_chunks` (or an equivalent per-document-scoped insert), never plain `ainsert`: plain `ainsert` deduplicates by content hash across the whole batch regardless of distinct explicit ids, so a second version with the same text as an already-processed one is silently never processed | Task 18 safeguard 3; confirmed against the pinned `lightrag-hku==1.5.8`; binds future ingestion work |
+| D112 | Deleting a document-version must keep `delete_llm_cache=False` (the method's own default) unless it is first confirmed that no surviving version shares the exact chunk text of the version being deleted: LightRAG's extraction-cache key is derived from the chunk's content, not its id, so two versions with identical text share one cache entry, and `delete_llm_cache=True` can evict it even though a surviving version's own record still lists it | Task 18 safeguard 6; documented limitation, not a defect — the surviving version's stored entities, relationships, edges and vectors are unaffected either way; binds future ingestion work |
+| D113 | Provenance for a LightRAG entity or relationship is read only from the dedicated chunk-tracking KV rows (`entity_chunks`/`relation_chunks`), never from the merged description text; a result says `truncated=True` when it had to fall back to the graph node's own, possibly `max_source_ids_per_entity`-limited, view | Task 18 safeguard 7; CLAUDE.md §5 |
+| D114 | Deleting a document-version narrows a shared entity's or relationship's provenance to its surviving versions; it never removes an entity/relationship/edge/cache entry a surviving version still needs, and the deleted version's own `doc_status`/`full_docs` rows are removed | Task 18 safeguard 6; verified for a shared entity, a shared relationship and the deleted version's status row |
+| D115 | `Neo4JStorage.drop()` removes a workspace's nodes/edges but not the indexes (one range, one full-text) it created for that label on `initialize()`; live-test cleanup looks these up by label via `SHOW INDEXES` (never by a guessed name) and drops them explicitly, then re-verifies none remain | Task 18 safeguard 8; found empirically (left behind by this task's own first test runs) |
+| D116 | Live-test cleanup must not depend on a particular object (a specific `rag` instance) surviving long enough to clean up after itself: a test with two sequential LightRAG instances ("restart") originally cleaned up only inside the second instance's `finally`, so a failure before the second instance was ever built left data behind. Fixed to one outer `try`/`finally`, keyed only on the test's own randomly generated label, that always runs a label-scoped `DETACH DELETE` plus the index drop — proven by deliberately injecting a failure before the second instance was built, confirming 0 nodes and 0 indexes remained, then reverting the injection (byte-for-byte, diffed) | User review point 3 (2026-12-09); found while addressing it, not present in the originally reported results |
 
 ## 5. Verification results
 
@@ -1208,6 +1373,18 @@ integration tests.
 | Not run | paid embedding evaluation or live Pinecone calls after the merge (nothing relevant changed); the private delete-LSN diagnostic; `pytest -m ocr`; AI evaluation of answers (no answer path exists) |
 | Limitations | Section 3, Task 17 item 14 and the evaluation section: synthetic-vector smoke only (no real embeddings, bulk-load cost or rate limits verified); the 404 on deleting a missing namespace and the delete LSN header are not individually confirmed; lightrag loads the working directory's `.env` into `os.environ` on import; the held-out split is spent; indexing, retrieval, the Neo4j graph adapter, KV/status storage tests and the agent do not exist yet |
 
+### Task 18 (local verification on `feat/graph-kv-integration`, before commit)
+
+| Check | Result |
+|:--|:--|
+| `scripts.check` | All 4 PASS: `ruff format --check .` (213 files already formatted), `ruff check .` (all checks passed), `mypy app scripts` (strict, no issues in 92 source files), `pytest -m "not live and not ocr"`: **1806 passed, 11 skipped, 21 deselected**, 1 (pre-existing, unrelated) warning, 448.81 s |
+| New offline tests, run directly | `test_lightrag_stores.py` 12, `test_lineage_links.py` 24, `test_regulation_links.py` 18, `test_lineage_store.py` 10, `test_lightrag_lifecycle.py` 9 — all pass individually and as part of the full suite above |
+| Corpus-dependent (needs the reference corpus; skipped in CI) | `tests/integration/test_lineage_corpus.py`: **3 passed in 63.72 s** (builds its own catalog in a temp directory; never writes to `p1-policypilot/`) |
+| Live Neo4j (needs `docker compose up -d neo4j` and `NEO4J_PASSWORD` in `.env`; not run in `scripts.check`, not run in CI) | `tests/integration/test_neo4j_graph_live.py -m live`: **7 passed**, re-run clean after the D116 cleanup-robustness fix (database guard and its reproduction without the guard, workspace isolation with colliding keys, drop-workspace isolation, native Neo4j restart/deletion/provenance, PP*-exclusion with a deliberate key collision); cleanup additionally proven under a deliberately injected failure (D116), then the injection reverted and the suite re-confirmed green |
+| Cleanup verification after the live run | Independently queried (not asserted by the tests alone): `MATCH (n) RETURN count(n)` → 0; `SHOW INDEXES` → only Neo4j's two permanent system `LOOKUP` indexes; `SHOW DATABASES` → `neo4j`, `system` only (the deliberately wrong database name from the guard test was never created); container `policypilot-neo4j:5.26.34` unchanged and healthy throughout |
+| Not run | commit, merge, push; any paid call; any Pinecone call; real-corpus indexing into LightRAG; the private delete-LSN diagnostic; Task 19 |
+| Limitations | `app/knowledge_graph/lineage_store.py` has no offline behavioral test (query construction only; behavior rests on the live run); `RETIRED_BY`/`CHANGES_RULE` edges need release events (deferred); Pinecone, retrieval and the agent remain out of scope here |
+
 ## 6. Pending work
 
 | Item | When |
@@ -1223,6 +1400,9 @@ integration tests.
 | Task 12 — scope unresolved until the original roadmap is reconciled with these task numbers (user decision 2026-12-09). Do not repeat Task 10 (metadata extraction and registry reconciliation, done); an untracked `plan-review/` note maps roadmap prompt 12 to that work | Awaiting roadmap reconciliation |
 | `.claude/settings.json`, `.claude/hooks/check_command.py`, `.claude/rules/frontend.md` (`ingestion.md` supplied 2026-12-07; `evaluation.md` committed with `27e16dd`) | When supplied by the user |
 | Private Pinecone delete-LSN diagnostic (`tests/integration/test_pinecone_delete_lsn_diagnostic.py`): deferred and unapproved; its gate `POLICYPILOT_PINECONE_DELETE_LSN_DIAGNOSTIC` must be renamed (the strict settings loader rejects unknown `POLICYPILOT_*` names) before it can run | Only if the delete-LSN design question is reopened |
+| Task 18 (`feat/graph-kv-integration`): merge, push and post-merge verification, pending user approval | User approval |
+| `RETIRED_BY`/`CHANGES_RULE` lineage edges (need release events) | Releases — needs a plan and approval |
+| Bulk real-corpus indexing into LightRAG with the production stores (Neo4j graph, Pinecone vectors); the future ingestion implementation must use `ainsert_custom_chunks` for document-version identities (D111) and keep `delete_llm_cache=False` unless no surviving version shares the deleted version's exact text (D112) | Indexing — needs a plan and approval; depends on Task 11 |
 
 ## 7. Unresolved issues and risks
 
@@ -1358,6 +1538,14 @@ integration tests.
     DOP-211@v2 collisions stay blocked even after the release-02 DELETE removes one copy.
 45. Sources can be attached at later checkpoints, but a version's identity (`doc_id`, version) is
     fixed; re-identification of a source is not modelled.
+46. **Task 18:** `app/knowledge_graph/lineage_store.py`'s correctness rests on the live Neo4j run
+    (no offline behavioral test simulates Cypher); CI has no Docker, so the 7 live tests and the
+    database guard's live confirmation run only locally, same limitation as the Task 15/17 live
+    tests (item 7). LightRAG's `Neo4JStorage.drop()` leaves its own indexes behind (D115) — the
+    live tests account for this, but any future code that calls `drop()` directly must too.
+    `recognized_only` OCR text correctly contributes zero regulation links (verified for all 7
+    OCR-sourced versions) but this was checked only for the regulation extractor, not re-derived
+    independently of it.
 
 ## 8. Missing implementation components
 
@@ -1368,8 +1556,8 @@ integration tests.
 | Evaluation skeleton | `app/evaluation/`, `scripts/run_evaluation.py` | Foundation |
 | Normalization/fingerprinting (required before retrieval indexing; the version catalog exists, D62–D70) | `app/ingestion/` | Parsing/catalog |
 | Baseline lifecycle derivation and persisted eligibility (pure eligibility rules exist, D71–D80) | `app/lifecycle/`, `app/storage/` | Parsing/catalog |
-| Pinecone LightRAG adapter (implemented; verified offline and by seven live smoke tests, Task 17; merged and pushed, CI success), Neo4j graph adapter (the Neo4j container exists, Task 15) | `app/storage/` | Storage compatibility |
-| Indexing and retrieval | `app/retrieval/`, `app/knowledge_graph/`, `scripts/ingest.py` | Indexing/retrieval |
+| Pinecone LightRAG adapter (implemented; verified offline and by seven live smoke tests, Task 17; merged and pushed, CI success); native Neo4j graph storage for LightRAG, with a database guard and workspace isolation (implemented and verified offline and against the live container, Task 18; not yet merged) | `app/storage/` | Storage compatibility |
+| Indexing and retrieval; `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
 | Deadline, SQL and regulation tools | `app/tools/` | Tools |
 | Agent, answer generation, citation validation | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
 | Change feed processor | `app/lifecycle/`, `scripts/apply_changes.py` | Releases |
