@@ -1,11 +1,11 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-09 (Task 18 — graph and KV integration: implemented and verified offline and
-against the local Neo4j container on branch `feat/graph-kv-integration` from `main` at `e0f76b1`;
-not yet merged or pushed. Previous: Task 17 — Pinecone vector storage adapter, completed, commit
+Last verified: 2026-12-10 (Task 18 — graph and KV integration: completed, commit `8663a13`
+(amended from `8759e47` to correct a test-count typo; tree unchanged), `--no-ff` merge `c21db11`
+on `main`; pushed `e0f76b1..c21db11`; CI run 48480380986 success, pages-build-deployment
+48480379491 success. Previous: Task 17 — Pinecone vector storage adapter, completed, commit
 `b9378fb`, integrated with the embedding evaluation by `42e7945`, `--no-ff` merge `27e16dd`,
-documentation `e0f76b1`; pushed, CI run 48381618724 success. Task 16 — LightRAG Pinecone adapter
-contract: commit `dd18f69`, `--no-ff` merge `63eb43c`; pushed, CI run 48269989662 success).
+documentation `e0f76b1`; pushed, CI run 48381618724 success).
 Update this file at each phase boundary.
 
 ## 1. Scope
@@ -26,7 +26,7 @@ eligibility primitives (D71–D80), is merged and pushed (`7195b4c`). Task 15, t
 the real Pinecone vector adapter and the embedding-model evaluation (D87–D106), is merged and
 pushed. Task 18, native Neo4j graph storage for LightRAG, the Neo4j database guard, and
 code-only (no LLM) lineage and regulation links checked against the catalog (D107–D116), is
-implemented and verified on branch `feat/graph-kv-integration`, not yet merged.
+merged and pushed (`c21db11`).
 No normalization, baseline lifecycle derivation, release application, rule table, authority
 rules, indexing, retrieval or answering exists yet; Task 11 (normalization and fingerprinting) awaits plan approval and is
 required before any retrieval indexing.
@@ -36,8 +36,8 @@ required before any retrieval indexing.
 | Item | Value | How verified |
 |:--|:--|:--|
 | Implementation repository | `C:\policypilot-project` | `git status --short --branch` |
-| `main` | Task 16 merge `63eb43c` (plus this documentation commit), equal to `origin/main`; pushed, CI run 48269989662 success | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
-| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31). `feat/source-inventory` at `e99a187`, merged; kept local only. `feat/html-email-parsers` at `3fec024`, merged; kept local only. `feat/xlsx-pptx-parsers` at `ba14bd8`, merged; kept local only. `feat/pdf-docx-parsers` at `cff5b6a`, merged; kept local only. `feat/ocr-scanned-pdfs` at `cca81a6`, merged; kept local only. `feat/metadata-reconciliation` at `e6c5c32`, merged; kept local only `feat/version-catalog` at `cf55a06`, merged; kept local only. `feat/temporal-eligibility` at `59c95aa`, merged; kept local only. | `git branch -vv`, `git ls-remote --heads origin` |
+| `main` | Task 18 merge `c21db11`, equal to `origin/main`; pushed, CI run 48480380986 success | `git rev-parse main origin/main`, `git ls-remote origin refs/heads/main` |
+| Feature branches | `feat/python-bootstrap` at `4b6f12d`, merged; kept locally and on `origin`. `chore/quality-checks` at `f72442a`, merged; kept local only. `chore/ci-workflow` at `104e5f6`, merged; kept locally and on `origin` (pushed for CI verification, D23). `feat/app-contracts` at `35a8caf`, merged; kept locally and on `origin` (pushed for CI verification, D31). `feat/source-inventory` at `e99a187`, merged; kept local only. `feat/html-email-parsers` at `3fec024`, merged; kept local only. `feat/xlsx-pptx-parsers` at `ba14bd8`, merged; kept local only. `feat/pdf-docx-parsers` at `cff5b6a`, merged; kept local only. `feat/ocr-scanned-pdfs` at `cca81a6`, merged; kept local only. `feat/metadata-reconciliation` at `e6c5c32`, merged; kept local only `feat/version-catalog` at `cf55a06`, merged; kept local only. `feat/temporal-eligibility` at `59c95aa`, merged; kept local only. `feat/pinecone-vector-storage` at `b9378fb`, merged; kept local only. `feat/embedding-eval-infrastructure` at `b179a41`, merged; kept local only (its worktree `C:\policypilot-embedding-eval` is also kept). `feat/graph-kv-integration` at `8663a13` (Task 18), merged; kept local only. | `git branch -vv`, `git ls-remote --heads origin` |
 | GitHub Actions | enabled; all actions allowed; default workflow token read-only | `gh api repos/…/actions/permissions`, `…/actions/permissions/workflow` |
 | Writable remote | `origin` → `https://github.com/Manoj10041996/policypilot-project.git` (public; owner has admin rights; `main` unprotected) | `gh repo view`, `gh api …/branches/main` |
 | Reference repository | `p1-policypilot/` — read-only, ignored by the implementation repo | `git check-ignore -v p1-policypilot` |
@@ -730,7 +730,7 @@ Experiment `5ac1b7964b465e7d` (frozen split 83 development / 34 held-out questio
     locally); `POLICYPILOT_EMBEDDING_MODEL=text-embedding-3-large`. The index tags, the Pinecone
     smoke test and any indexing remain pending separate approval. *(Superseded after this section was written: the index was created and the seven live smoke tests passed; see Task 17, items 10–13.)*
 
-### Task 18 — Graph and KV integration (implemented on branch `feat/graph-kv-integration` from `main` at `e0f76b1`; not yet merged)
+### Task 18 — Graph and KV integration (completed; commit `8663a13` on `feat/graph-kv-integration`, `--no-ff` merge `c21db11` on `main`; pushed, CI run 48480380986 success)
 
 Plan approved by the user (2026-12-09) with eight safeguards; decisions D107–D116. Native Neo4j
 graph storage for LightRAG, a database guard that stops the module's own silent fallback, and
@@ -1385,6 +1385,22 @@ integration tests.
 | Not run | commit, merge, push; any paid call; any Pinecone call; real-corpus indexing into LightRAG; the private delete-LSN diagnostic; Task 19 |
 | Limitations | `app/knowledge_graph/lineage_store.py` has no offline behavioral test (query construction only; behavior rests on the live run); `RETIRED_BY`/`CHANGES_RULE` edges need release events (deferred); Pinecone, retrieval and the agent remain out of scope here |
 
+### Task 18 post-merge verification
+
+| Check | Result |
+|:--|:--|
+| Commit amendment | `8759e47` amended to `8663a13` to correct a test-count typo in the commit message ("85" → "83 collected tests"); tree hash `d53d44f7e37ebac77ce36ed7edab4b805c907dec` identical before and after (verified by `git rev-parse HEAD^{tree}`), so only the message changed |
+| Merge to `main` | `git merge --no-ff feat/graph-kv-integration` → `c21db11` (parents `e0f76b1`, `8663a13`; `main`'s tree now equals the feature branch tip's tree exactly — no conflicts, `main` had not moved) |
+| Post-merge local (`main`, Windows, pinned uv 0.11.4) | `uv lock --check` exit 0 (102 packages, no changes needed); `uv sync --locked` exit 0 (checked 101 packages); `uv run --locked python -m scripts.check` all 4 PASS, **1806 passed, 11 skipped, 21 deselected**, 410.43 s |
+| Decisions preserved | Programmatically verified: **D1–D116 all present exactly once**, none missing, none duplicated |
+| `CLAUDE.md` | `git diff --stat e0f76b1 main -- CLAUDE.md` empty — unchanged throughout |
+| Secret scan | `git diff e0f76b1 main`: only `.get_secret_value()` pass-throughs and one clearly-labeled `FAKE-...` test password; no real credential value |
+| Push | `e0f76b1..c21db11` to `origin/main` (2 commits: `8663a13`, `c21db11`; no force); remote confirmed as `Manoj10041996/policypilot-project` (never the upstream reference repo) before pushing; `origin/main` fetched first and confirmed still at `e0f76b1` (no unexpected remote change); `main` = `origin/main` = `c21db11` after push |
+| GitHub Actions, `main` | Run [48480380986](https://github.com/Manoj10041996/policypilot-project/actions/runs/48480380986) for `c21db11` (push): **success**, 1 m 8 s; job "Offline quality checks": set up job, checkout, set up uv, install Python, verify lockfile, install locked dependencies, run offline quality checks, post steps and complete job all success. The `pages-build-deployment` run 48480379491 also succeeded |
+| Live Neo4j | Not re-run post-merge (no relevant implementation change since the last live pass, which already included the D116 cleanup-robustness fix and its injected-failure proof) |
+| Branches and worktree kept | `feat/graph-kv-integration` (local only), `feat/pinecone-vector-storage`, `feat/embedding-eval-infrastructure` and its worktree `C:\policypilot-embedding-eval` — all preserved, none deleted |
+| Not run | paid calls, Pinecone access, real-corpus indexing, the private delete-LSN diagnostic, Task 19 |
+
 ## 6. Pending work
 
 | Item | When |
@@ -1400,7 +1416,6 @@ integration tests.
 | Task 12 — scope unresolved until the original roadmap is reconciled with these task numbers (user decision 2026-12-09). Do not repeat Task 10 (metadata extraction and registry reconciliation, done); an untracked `plan-review/` note maps roadmap prompt 12 to that work | Awaiting roadmap reconciliation |
 | `.claude/settings.json`, `.claude/hooks/check_command.py`, `.claude/rules/frontend.md` (`ingestion.md` supplied 2026-12-07; `evaluation.md` committed with `27e16dd`) | When supplied by the user |
 | Private Pinecone delete-LSN diagnostic (`tests/integration/test_pinecone_delete_lsn_diagnostic.py`): deferred and unapproved; its gate `POLICYPILOT_PINECONE_DELETE_LSN_DIAGNOSTIC` must be renamed (the strict settings loader rejects unknown `POLICYPILOT_*` names) before it can run | Only if the delete-LSN design question is reopened |
-| Task 18 (`feat/graph-kv-integration`): merge, push and post-merge verification, pending user approval | User approval |
 | `RETIRED_BY`/`CHANGES_RULE` lineage edges (need release events) | Releases — needs a plan and approval |
 | Bulk real-corpus indexing into LightRAG with the production stores (Neo4j graph, Pinecone vectors); the future ingestion implementation must use `ainsert_custom_chunks` for document-version identities (D111) and keep `delete_llm_cache=False` unless no surviving version shares the deleted version's exact text (D112) | Indexing — needs a plan and approval; depends on Task 11 |
 
@@ -1556,7 +1571,7 @@ integration tests.
 | Evaluation skeleton | `app/evaluation/`, `scripts/run_evaluation.py` | Foundation |
 | Normalization/fingerprinting (required before retrieval indexing; the version catalog exists, D62–D70) | `app/ingestion/` | Parsing/catalog |
 | Baseline lifecycle derivation and persisted eligibility (pure eligibility rules exist, D71–D80) | `app/lifecycle/`, `app/storage/` | Parsing/catalog |
-| Pinecone LightRAG adapter (implemented; verified offline and by seven live smoke tests, Task 17; merged and pushed, CI success); native Neo4j graph storage for LightRAG, with a database guard and workspace isolation (implemented and verified offline and against the live container, Task 18; not yet merged) | `app/storage/` | Storage compatibility |
+| Pinecone LightRAG adapter (implemented; verified offline and by seven live smoke tests, Task 17; merged and pushed, CI success); native Neo4j graph storage for LightRAG, with a database guard and workspace isolation (implemented and verified offline and against the live container, Task 18; merged and pushed, CI success) | `app/storage/` | Storage compatibility |
 | Indexing and retrieval; `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
 | Deadline, SQL and regulation tools | `app/tools/` | Tools |
 | Agent, answer generation, citation validation | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
