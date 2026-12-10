@@ -14,6 +14,7 @@ displayed. Nothing here contacts an external service.
 """
 
 import os
+import re
 from collections.abc import Iterable
 from decimal import Decimal
 from pathlib import Path
@@ -32,6 +33,14 @@ from pydantic_settings import (
 DEFAULT_ENV_FILE: Final = Path(".env")
 POLICYPILOT_PREFIX: Final = "POLICYPILOT_"
 NEO4J_SCHEMES: Final = frozenset({"bolt", "bolt+s", "bolt+ssc", "neo4j", "neo4j+s", "neo4j+ssc"})
+# Neo4j's own database-name rule: 3-63 lowercase ASCII characters, starting with a letter, using
+# only letters, digits, dots and dashes. Always set explicitly so LightRAG's Neo4j storage never
+# falls back to the default database after a failed implicit `CREATE DATABASE` (Task 18).
+NEO4J_DATABASE_PATTERN: Final = re.compile(r"^[a-z][a-z0-9.-]{2,62}$")
+# A safe, filesystem- and LightRAG-workspace-safe name: lowercase ASCII letters, digits or
+# underscores, starting with a letter. No path separators (never a traversal risk) and no dashes
+# (kept distinct from the Pinecone "smoke" workspace convention, Task 17 D95).
+LIGHTRAG_WORKSPACE_PATTERN: Final = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 # Model IDs and index names: one token without whitespace.
 Identifier = Annotated[str, Field(min_length=1, max_length=200, pattern=r"^\S+$")]
@@ -89,6 +98,23 @@ class Settings(BaseSettings):
     neo4j_uri: str = Field("bolt://localhost:7687", validation_alias="NEO4J_URI")
     neo4j_username: Identifier = Field("neo4j", validation_alias="NEO4J_USERNAME")
     neo4j_password: SecretStr | None = Field(None, validation_alias="NEO4J_PASSWORD")
+    # Always sent explicitly to LightRAG's Neo4j storage (never left to its own default-from-
+    # namespace fallback), so a missing database fails clearly instead of silently using the
+    # server's default database (Task 18).
+    neo4j_database: str = Field(
+        "neo4j", min_length=3, max_length=63, validation_alias="NEO4J_DATABASE"
+    )
+
+    # LightRAG's own working directory and workspace (Task 18); ignored runtime state.
+    lightrag_dir: Path = Field(
+        Path("artifacts/lightrag"), validation_alias="POLICYPILOT_LIGHTRAG_DIR"
+    )
+    lightrag_workspace: str = Field(
+        "policypilot",
+        min_length=1,
+        max_length=64,
+        validation_alias="POLICYPILOT_LIGHTRAG_WORKSPACE",
+    )
 
     max_agent_steps: int = Field(8, ge=1, le=50, validation_alias="POLICYPILOT_MAX_AGENT_STEPS")
     max_retries: int = Field(2, ge=0, le=10, validation_alias="POLICYPILOT_MAX_RETRIES")
@@ -112,6 +138,25 @@ class Settings(BaseSettings):
         if parts.scheme not in NEO4J_SCHEMES or not parts.hostname:
             schemes = ", ".join(sorted(NEO4J_SCHEMES))
             raise ValueError(f"must be <scheme>://<host>[:port] with scheme one of {schemes}")
+        return value
+
+    @field_validator("neo4j_database")
+    @classmethod
+    def _check_neo4j_database(cls, value: str) -> str:
+        if not NEO4J_DATABASE_PATTERN.fullmatch(value):
+            raise ValueError(
+                "must be 3-63 lowercase ASCII characters, starting with a letter, using only "
+                "letters, digits, dots and dashes (Neo4j's own database-name rule)"
+            )
+        return value
+
+    @field_validator("lightrag_workspace")
+    @classmethod
+    def _check_lightrag_workspace(cls, value: str) -> str:
+        if not LIGHTRAG_WORKSPACE_PATTERN.fullmatch(value):
+            raise ValueError(
+                "must be lowercase ASCII letters, digits or underscores, starting with a letter"
+            )
         return value
 
     @classmethod

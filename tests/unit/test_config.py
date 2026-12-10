@@ -45,6 +45,9 @@ def test_defaults_need_no_credentials_or_budget() -> None:
     assert settings.neo4j_uri == "bolt://localhost:7687"
     assert settings.neo4j_username == "neo4j"
     assert settings.neo4j_password is None
+    assert settings.neo4j_database == "neo4j"
+    assert settings.lightrag_dir == Path("artifacts/lightrag")
+    assert settings.lightrag_workspace == "policypilot"
     assert settings.max_agent_steps == 8
     assert settings.max_retries == 2
     assert settings.request_timeout_seconds == 60
@@ -98,6 +101,9 @@ def test_valid_values_are_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
         "PINECONE_REGION": "us-east-1",
         "NEO4J_URI": "neo4j+s://graph.example.test:7687",
         "NEO4J_USERNAME": "reader",
+        "NEO4J_DATABASE": "graph.store-2",
+        "POLICYPILOT_LIGHTRAG_DIR": "some/lightrag",
+        "POLICYPILOT_LIGHTRAG_WORKSPACE": "corpus_2026",
         "POLICYPILOT_MAX_AGENT_STEPS": "50",
         "POLICYPILOT_MAX_RETRIES": "0",
         "POLICYPILOT_REQUEST_TIMEOUT_SECONDS": "30.5",
@@ -112,6 +118,9 @@ def test_valid_values_are_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.pinecone_cloud == "aws"
     assert settings.pinecone_region == "us-east-1"
     assert settings.neo4j_uri == "neo4j+s://graph.example.test:7687"
+    assert settings.neo4j_database == "graph.store-2"
+    assert settings.lightrag_dir == Path("some/lightrag")
+    assert settings.lightrag_workspace == "corpus_2026"
     assert settings.max_agent_steps == 50
     assert settings.max_retries == 0
     assert settings.request_timeout_seconds == 30.5
@@ -142,6 +151,15 @@ def test_valid_values_are_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
         ("NEO4J_URI", "http://localhost:7474"),
         ("NEO4J_URI", "localhost:7687"),
         ("NEO4J_URI", "bolt://"),
+        ("NEO4J_DATABASE", "Neo4j"),
+        ("NEO4J_DATABASE", "db"),
+        ("NEO4J_DATABASE", "1graph"),
+        ("NEO4J_DATABASE", "graph_store"),
+        ("NEO4J_DATABASE", "two words"),
+        ("POLICYPILOT_LIGHTRAG_WORKSPACE", "PPGraph"),
+        ("POLICYPILOT_LIGHTRAG_WORKSPACE", "1corpus"),
+        ("POLICYPILOT_LIGHTRAG_WORKSPACE", "a/b"),
+        ("POLICYPILOT_LIGHTRAG_WORKSPACE", "has-dash"),
         ("POLICYPILOT_LOG_LEVEL", "VERBOSE"),
         ("POLICYPILOT_CHAT_MODEL", "two words"),
         ("PINECONE_INDEX_NAME", " padded "),
