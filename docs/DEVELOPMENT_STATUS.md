@@ -1,8 +1,10 @@
 # PolicyPilot — Development Status
 
 Last verified: 2026-12-11 (Task 19 — small-sample LightRAG indexing of `CPS-SOP-211@v1`/`@v2`:
-implemented and verified, **uncommitted on `main`, awaiting commit approval**; cumulative paid
-spend $0.79547939 of the $1.00 cap. Previous: 2026-12-10, Task 18 — graph and KV integration:
+**completed**; commit `1d51ecf`, `--no-ff` merge `d93c45e`, then two test-isolation corrections
+(`d72fae5` merged as `9cde090`; `be1dc43` merged as `df364d8`) after CI failed twice on pushed
+commits; CI run 48753214305 success on `df364d8`; cumulative paid spend $0.79547939 of the $1.00
+cap. Previous: 2026-12-10, Task 18 — graph and KV integration:
 completed, commit `8663a13`
 (amended from `8759e47` to correct a test-count typo; tree unchanged), `--no-ff` merge `c21db11`
 on `main`; pushed `e0f76b1..c21db11`; CI run 48480380986 success, pages-build-deployment
@@ -30,7 +32,7 @@ the real Pinecone vector adapter and the embedding-model evaluation (D87–D106)
 pushed. Task 18, native Neo4j graph storage for LightRAG, the Neo4j database guard, and
 code-only (no LLM) lineage and regulation links checked against the catalog (D107–D116), is
 merged and pushed (`c21db11`). Task 19 (D117–D124) indexed two document versions (26 chunks) into the
-production stores as a small sample; it is implemented and verified locally but not yet committed.
+production stores as a small sample; it is completed, merged and pushed (`df364d8`, CI success).
 No normalization, baseline lifecycle derivation, release application, rule table, authority
 rules, bulk corpus indexing, retrieval or answering exists yet; Task 11 (normalization and fingerprinting) awaits plan approval and is
 required before any retrieval indexing.
@@ -879,7 +881,7 @@ retrieval wiring, no bulk real-corpus indexing, no new infrastructure.
     tasks' claims separable). `app/knowledge_graph/lineage_store.py` has no offline *behavioral*
     test (only query construction against a fake driver); its correctness rests on the live run.
 
-### Task 19 — Small-sample LightRAG indexing (implemented and verified locally; uncommitted on `main`)
+### Task 19 — Small-sample LightRAG indexing (completed; commit `1d51ecf` on `feat/sample-indexing`, `--no-ff` merge `d93c45e`; CI corrections merged as `9cde090` and `df364d8`; CI run 48753214305 success)
 
 Scope approved by the user: index exactly two real document versions, `CPS-SOP-211@v1` (12 chunks)
 and `CPS-SOP-211@v2` (14 chunks), through LightRAG with the production stores (JSON KV and
@@ -889,7 +891,7 @@ dimensions, chunk target 1500 characters with 150 overlap, `entity_extract_max_g
 retries disabled (`max_retries=0`). Cumulative paid cap: $1.00 (raised from $0.50 by the user).
 Decisions D117–D124. No full-corpus indexing, no model change, no Task 20.
 
-1. **New code (all untracked).** `app/ingestion/chunking.py` (structure-aware chunking and
+1. **New code (committed in `1d51ecf`; it was untracked when first written).** `app/ingestion/chunking.py` (structure-aware chunking and
    `config_fingerprint`), `app/ingestion/sample_indexing.py` (plan, `decide_action`, `index_version`,
    manifest), `app/retrieval/openai_models.py` (price tables, `RunBudget`, cumulative JSONL usage
    ledger, budget-gated embedding and chat functions, availability probe),
@@ -1506,7 +1508,7 @@ integration tests.
 | Branches and worktree kept | `feat/graph-kv-integration` (local only), `feat/pinecone-vector-storage`, `feat/embedding-eval-infrastructure` and its worktree `C:\policypilot-embedding-eval` — all preserved, none deleted |
 | Not run | paid calls, Pinecone access, real-corpus indexing, the private delete-LSN diagnostic, Task 19 |
 
-### Task 19 (local verification on `main`, uncommitted)
+### Task 19 (local verification before commit, on `main`)
 
 | Check | Result |
 |:--|:--|
@@ -1516,8 +1518,35 @@ integration tests.
 | Retrieval | 2 fresh-embedding queries, expected chunk in the top 5 for each version (item 9). The first attempt's marker matched several chunks and reported the wrong rank; it was rerun with the expected chunk fixed by position. Both runs are in the ledger ($0.00000481 each) |
 | Idempotency | Identical command re-run on the completed documents: manifest byte-identical, no extraction or embedding call; only the availability probe was billed |
 | Cumulative cost | $0.79547939 of $1.00 (actual billed $0.71577339 + $0.0797 unsettled reservations) |
-| Not run | commit, merge, push; the live test `test_task19_workspace_live.py` after the cache-identity change (it was updated for the new required argument but not re-run); any CI run for this work; full-corpus indexing; Task 20 |
+| Not run (at that time) | commit, merge, push; the live test `test_task19_workspace_live.py` after the cache-identity change (it was updated for the new required argument and has still not been re-run); any CI run for this work (see the next section); full-corpus indexing; Task 20 |
 | Verification scripts | `artifacts/task19/{verify_v2,verify_relationships,retrieval_check,migrate_cache}.py` (ignored; kept as diagnostic artifacts) |
+
+### Task 19 post-merge verification and CI correction (2026-12-11)
+
+`feat/sample-indexing` was merged with `--no-ff` as `d93c45e` (parents `e06793a` and `1d51ecf`; tree
+`8c9ddbfe` equal to the branch tree). Post-merge on `main`: `uv lock --check` exit 0 (102 packages),
+`uv sync --locked` exit 0, `scripts.check` all 4 PASS with **1913 passed, 11 skipped, 22 deselected**
+(427.66 s); whitespace, secret and forbidden-path checks clean; `CLAUDE.md` unchanged; D1–D124 each
+present once; `origin/main` unchanged at `e06793a` before the push. `main` was pushed without force
+(`e06793a..d93c45e`). **CI then failed twice on pushed commits; both failures were hidden by the
+developer machine, not by product code.**
+
+| Step | Result |
+|:--|:--|
+| CI run 48748804917 on `d93c45e` | **Failure.** Format, lint and types PASS; tests 4 failed, 1857 passed, 63 skipped. The four `build_sample_lightrag` tests in `tests/unit/test_lightrag_app.py` raised `ValueError: Storage implementation 'PineconeVectorDBStorage' requires … PINECONE_API_KEY` |
+| Root cause 1 | `lightrag.lightrag` calls `load_dotenv(".env")` on import (confirmed: `PINECONE_API_KEY` is absent after `import lightrag` and present after `import lightrag.lightrag`), so the developer's `.env` supplied `PINECONE_API_KEY` and `NEO4J_*` to LightRAG's fail-fast storage check locally. CI has no `.env`. The credential-free reproduction also showed that `NEO4J_URI`, `NEO4J_USERNAME` and `NEO4J_PASSWORD` were required next |
+| Fix 1 (`d72fae5`, merge `9cde090`, test-only) | An autouse fixture sets dummy `PINECONE_API_KEY` and `NEO4J_*` values with `monkeypatch` (non-resolvable host) and replaces `PineconeVectorDBStorage.client_opener` with a function that fails the test if called; a new test proves construction still refuses to start without `PINECONE_API_KEY`; a new test proves the offline network guard is active. Production code unchanged. Credential-free clean worktree: 1853 passed, 73 skipped |
+| CI run 48751519298 on `9cde090` | **Failure.** The same four tests, now `RuntimeError: network access is blocked in offline tests` (the offline guard worked). Root cause 2: `build_sample_lightrag` passes no tokenizer, so `LightRAG.__post_init__` builds its default `TiktokenTokenizer`, which downloads the `o200k_base` vocabulary on a cold cache (`lightrag.py:2115` → `tiktoken` → `requests`). The developer machine's populated tiktoken cache (`%TEMP%\data-gym-cache`) hid it; the first clean-room runs shared that cache |
+| Reproduction before fix 2 | Fresh process, no credentials, no `.env`, empty `TIKTOKEN_CACHE_DIR` and `DATA_GYM_CACHE_DIR`: the four tests failed at the network guard |
+| Fix 2 (`be1dc43`, merge `df364d8`, test-only) | The same fixture replaces only `lightrag.lightrag.TiktokenTokenizer` with the offline `StubTokenizer` already used by the other LightRAG tests. The network guard stays active, no vocabulary is downloaded (the cold cache directories stayed empty), production code and credential validation are unchanged (diff: one test file) |
+| Verification of fix 2 | Cold caches, no credentials: all 7 tests in `test_lightrag_app.py` pass, each also passes alone in its own process; complete offline suite on Windows 1853 passed, 73 skipped, all 4 checks PASS. Linux container (`ghcr.io/astral-sh/uv:0.11.4-python3.13-trixie`, Debian 13, Python 3.13, locked sync, no credentials, no `.env`, no corpus, git repository present, cold tokenizer caches): `scripts.check` all 4 PASS, **1863 passed, 63 skipped, 22 deselected**. Local with the real `.env` and warm caches: the affected file and its neighbours 75 passed |
+| Skip counts | The credential-free Windows 73 and CI's 63 reconcile: both skip the same 62 reference-corpus tests (33 + 16 + 9 + 4; the clone is absent) and 1 tokenizer-vocabulary test; Windows adds 9 asyncio-loopback skips and 1 symlink skip. The local 11 are those 10 Windows-only skips plus the tokenizer test (the corpus is present locally). The Linux container reproduced CI's 63 exactly. No other test depended on local state |
+| Push and CI | `origin/main` unchanged before each push; pushes without force (`d93c45e..9cde090`, `9cde090..df364d8`). **CI run 48753214305 on `df364d8`: success** |
+| Not run | Docker image `ubuntu:24.04` itself (the uv Debian image was used; same Linux, Python 3.13 and uv 0.11.4); any paid call; the live test `test_task19_workspace_live.py`; Task 20 |
+
+Task 19 is completed. No decision numbers were added or changed; D1–D124 are unchanged. The
+documentation commit that records this is itself not recorded here, so no further documentation
+commit is needed to cite its own CI result.
 
 ## 6. Pending work
 
@@ -1699,10 +1728,19 @@ integration tests.
     whitespace newlines, so the pilots were not byte-identical rehearsals; the three seeded cache
     entries were nonetheless verified against the production prompt text. The "14 unconfirmed"
     relationship endpoints are explained by punctuation, not inspected character by character.
-    The live test was not re-run after D121. The work sits uncommitted on `main` although `CLAUDE.md`
-    §6 calls for a feature branch; a branch must be created before commit. The harness's
+    The live test was not re-run after D121. The work was committed on the feature branch
+    `feat/sample-indexing` (`1d51ecf`) and merged with `--no-ff` (`d93c45e`), as `CLAUDE.md` §6
+    requires. The harness's
     "[exited with code 0]" labels do not reflect Python's exit code, so every state claim above was
     checked directly.
+53. **Task 19, hidden environmental dependencies (found by CI, corrected).** Tests that construct
+    a real `LightRAG` depend on process state that a developer machine supplies silently: the
+    working directory's `.env` (loaded by `lightrag.lightrag` on import) and the tiktoken
+    vocabulary cache. Both are now isolated in `test_lightrag_app.py`. Other modules that build
+    `LightRAG` pass a stub tokenizer and their own credentials; a credential-free, cold-cache
+    Windows run and a Linux container run found no further dependency, but a future test that
+    constructs `LightRAG` without them will fail only in CI. Clean-room runs must also use empty
+    `TIKTOKEN_CACHE_DIR` and `DATA_GYM_CACHE_DIR`, not only a missing `.env`.
 
 ## 8. Missing implementation components
 
@@ -1714,7 +1752,7 @@ integration tests.
 | Normalization/fingerprinting (required before retrieval indexing; the version catalog exists, D62–D70) | `app/ingestion/` | Parsing/catalog |
 | Baseline lifecycle derivation and persisted eligibility (pure eligibility rules exist, D71–D80) | `app/lifecycle/`, `app/storage/` | Parsing/catalog |
 | Pinecone LightRAG adapter (implemented; verified offline and by seven live smoke tests, Task 17; merged and pushed, CI success); native Neo4j graph storage for LightRAG, with a database guard and workspace isolation (implemented and verified offline and against the live container, Task 18; merged and pushed, CI success) | `app/storage/` | Storage compatibility |
-| Indexing and retrieval; Task 19 added a two-version sample indexing path (`app/ingestion/chunking.py`, `app/ingestion/sample_indexing.py`, `app/retrieval/`, `scripts/ingest.py`; not yet committed, no bulk indexing, no retrieval orchestration); `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
+| Indexing and retrieval; Task 19 added a two-version sample indexing path (`app/ingestion/chunking.py`, `app/ingestion/sample_indexing.py`, `app/retrieval/`, `scripts/ingest.py`; merged and pushed, CI success; no bulk indexing, no retrieval orchestration); `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
 | Deadline, SQL and regulation tools | `app/tools/` | Tools |
 | Agent, answer generation, citation validation | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
 | Change feed processor | `app/lifecycle/`, `scripts/apply_changes.py` | Releases |
