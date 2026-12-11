@@ -33,12 +33,14 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final, NamedTuple
 
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, JsonValue, computed_field
 
+from app.ingestion.chunking import ChunkConfig, chunk_blocks
 from app.ingestion.identity import RowEvidence, classify, combine_field, file_identity
 from app.ingestion.inventory import FileStatus, InventoryEntry
-from app.ingestion.models import ParsedDocument
+from app.ingestion.models import QUOTABLE, ParsedDocument
 from app.ingestion.reconciliation import (
+    ReferenceDocuments,
     RowStatus,
     load_reference_documents,
     reconcile_documents,
@@ -507,18 +509,9 @@ def _remove(path: Path) -> None:
         candidate.unlink(missing_ok=True)
 
 
-def build_catalog(
-    reference_root: Path,
-    catalog_path: Path,
-    *,
-    transcript_dir: Path,
-    reference_dir: Path | None = None,
-    now: Callable[[], datetime] = lambda: datetime.now(UTC),
-) -> BuildSummary:
-    """Record the reference root's baseline in the catalog at ``catalog_path`` (see module doc)."""
-    documents = load_reference_documents(
-        reference_root, transcript_dir=transcript_dir, reference_dir=reference_dir
-    )
+def plan_reference_documents(documents: ReferenceDocuments, reference_root: Path) -> BaselinePlan:
+    """The baseline plan of already parsed reference documents. Pure: writes nothing, so the
+    build and the readiness check derive their digests from exactly the same code."""
     report = reconcile_documents(documents, reference_root)
     rows = [
         RowEvidence(record, result)
@@ -539,7 +532,22 @@ def build_catalog(
             "files": sorted([e.path, e.sha256] for e in documents.inventory.entries),
         }
     )
-    plan = plan_baseline(files, rows, input_digest=input_digest)
+    return plan_baseline(files, rows, input_digest=input_digest)
+
+
+def build_catalog(
+    reference_root: Path,
+    catalog_path: Path,
+    *,
+    transcript_dir: Path,
+    reference_dir: Path | None = None,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> BuildSummary:
+    """Record the reference root's baseline in the catalog at ``catalog_path`` (see module doc)."""
+    documents = load_reference_documents(
+        reference_root, transcript_dir=transcript_dir, reference_dir=reference_dir
+    )
+    plan = plan_reference_documents(documents, reference_root)
 
     if catalog_path.exists():
         with VersionCatalog.open(catalog_path) as existing:
@@ -577,3 +585,375 @@ def build_catalog(
         _remove(temporary)
         raise
     return summary
+
+
+# --- Corpus readiness (Task 20): reconcile files and versions, validate every parser -----------
+
+
+class VersionClass(StrEnum):
+    """How a catalog version is treated by corpus ingestion (never decided by lifecycle status)."""
+
+    INDEXABLE_CONFIRMED = "indexable_confirmed"
+    INDEXABLE_PROVISIONAL = "indexable_provisional"  # identity from a single source: review first
+    BLOCKED_COLLISION = "blocked_collision"
+    NO_TEXT = "no_text"
+    NO_QUOTABLE_TEXT = "no_quotable_text"  # blank, or only recognized_only OCR text (D57)
+
+
+_INDEXABLE: Final = frozenset(
+    {VersionClass.INDEXABLE_CONFIRMED, VersionClass.INDEXABLE_PROVISIONAL}
+)
+_NOT_PARSED_OUTCOMES: Final = frozenset({"parsed_text", "ocr_only"})
+
+
+def classify_version(
+    identity_state: VersionIdentityState, document: ParsedDocument | None
+) -> VersionClass:
+    """The ingestion class of one version. A provisional identity is never silently treated as
+    eligible (ingestion rules Â§4), and OCR-only text is never quotable evidence (D57)."""
+    if identity_state is VersionIdentityState.COLLISION:
+        return VersionClass.BLOCKED_COLLISION
+    if document is None:
+        return VersionClass.NO_TEXT
+    if not document.canonical_text.strip() or not any(
+        block.citation_eligibility in QUOTABLE for block in document.blocks
+    ):
+        return VersionClass.NO_QUOTABLE_TEXT
+    if identity_state is VersionIdentityState.PROVISIONAL:
+        return VersionClass.INDEXABLE_PROVISIONAL
+    return VersionClass.INDEXABLE_CONFIRMED
+
+
+def _classified(catalog: VersionCatalog) -> list[tuple[str, VersionClass]]:
+    result: list[tuple[str, VersionClass]] = []
+    for version in catalog.versions():
+        document = None if version.text_id is None else catalog.text_document(version.text_id)
+        result.append((version.key, classify_version(version.identity_state, document)))
+    return result
+
+
+def select_versions(catalog_path: Path, *, include_provisional: bool = False) -> tuple[str, ...]:
+    """The version keys corpus ingestion would index, in catalog order. Provisional identities
+    are included only on explicit request."""
+    allowed = {VersionClass.INDEXABLE_CONFIRMED}
+    if include_provisional:
+        allowed.add(VersionClass.INDEXABLE_PROVISIONAL)
+    with VersionCatalog.open(catalog_path) as catalog:
+        return tuple(key for key, cls in _classified(catalog) if cls in allowed)
+
+
+class FileProblem(_Frozen):
+    path: str
+    outcome: str
+    reason: str | None
+
+
+class UnversionedFile(_Frozen):
+    path: str
+    identity_status: str
+    doc_id_candidate: str | None
+
+
+class BaselineCheck(_Frozen):
+    event_id: str | None
+    catalog_input_digest: str | None
+    fresh_input_digest: str
+    catalog_plan_digest: str | None
+    fresh_plan_digest: str
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def matches(self) -> bool:
+        return (self.catalog_input_digest, self.catalog_plan_digest) == (
+            self.fresh_input_digest,
+            self.fresh_plan_digest,
+        )
+
+
+class FileReconciliation(_Frozen):
+    """Physical files (not versions): disk against catalog, parse outcome, link to versions."""
+
+    discovered: int
+    catalog_files: int
+    only_on_disk: tuple[str, ...]
+    only_in_catalog: tuple[str, ...]
+    sha_mismatches: tuple[str, ...]
+    text_mismatches: tuple[str, ...]
+    parse_outcomes: dict[str, int]
+    parse_problems: tuple[FileProblem, ...]
+    ocr_only_paths: tuple[str, ...]
+    identity_status: dict[str, int]
+    linked_to_version: int
+    unversioned: tuple[UnversionedFile, ...]
+    duplicate_content_groups: int
+    duplicate_extra_files: int
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def accounted(self) -> bool:
+        """Every file is in exactly one parse outcome and is either linked or unversioned."""
+        return (
+            sum(self.parse_outcomes.values()) == self.discovered
+            and self.linked_to_version + len(self.unversioned) == self.catalog_files
+            and self.discovered == self.catalog_files
+            and not (
+                self.only_on_disk
+                or self.only_in_catalog
+                or self.sha_mismatches
+                or self.text_mismatches
+            )
+        )
+
+
+class ExcludedVersion(_Frozen):
+    version_key: str
+    version_class: str
+
+
+class VersionReconciliation(_Frozen):
+    """Logical document versions (not files), with their own inventory and totals."""
+
+    total: int
+    by_class: dict[str, int]
+    by_identity_state: dict[str, int]
+    by_retrieval_eligibility: dict[str, int]  # informational: index time never filters on it
+    excluded: tuple[ExcludedVersion, ...]  # collisions, no text, no quotable text
+    locations: int  # files carrying a version key; duplicates and copies included
+    versions_with_extra_locations: int
+    partially_excluded_ocr: int  # indexable versions that also hold recognized_only blocks
+    chunks_confirmed: int
+    chunks_provisional: int
+    chunk_failures: tuple[str, ...]
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def accounted(self) -> bool:
+        return sum(self.by_class.values()) == self.total and not self.chunk_failures
+
+
+class CorpusReadiness(_Frozen):
+    reference_root: str
+    catalog_file: str
+    baseline: BaselineCheck
+    files: FileReconciliation
+    versions: VersionReconciliation
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def reconciled(self) -> bool:
+        return (
+            self.baseline.matches
+            and self.files.accounted
+            and self.versions.accounted
+            and self.versions.locations == self.files.linked_to_version
+        )
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def parsers_clean(self) -> bool:
+        return not self.files.parse_problems
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def ok(self) -> bool:
+        return self.reconciled and self.parsers_clean
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def digest(self) -> str:
+        """Identity of the reconciled content (machine paths and timestamps excluded)."""
+        return _digest(
+            self.model_dump(mode="json", exclude={"digest", "reference_root", "catalog_file"})
+        )
+
+
+def _file_outcome(entry: InventoryEntry, parsed: object) -> tuple[str, str | None]:
+    """One file's parse outcome from the fresh inventory and parse, with the reason."""
+    if entry.status is not FileStatus.STRUCTURALLY_VALID or entry.source_format is None:
+        if entry.status is FileStatus.EMPTY:
+            return "empty_file", entry.reason
+        if entry.status is FileStatus.UNSUPPORTED_FORMAT:
+            return "unsupported", entry.reason
+        return "not_structurally_valid", f"{entry.status.value}: {entry.reason}"
+    if isinstance(parsed, ParsedDocument):
+        if not parsed.canonical_text.strip():
+            return "empty_text", "the parser produced no text"
+        if not any(block.citation_eligibility in QUOTABLE for block in parsed.blocks):
+            return "ocr_only", None
+        return "parsed_text", None
+    status, reason = parsed if isinstance(parsed, tuple) else (None, "not parsed")
+    if status is RowStatus.OCR_TRANSCRIPT_UNAVAILABLE:
+        return "ocr_transcript_unavailable", reason
+    return "parse_failed", reason
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _file_reconciliation(
+    documents: ReferenceDocuments, catalog: VersionCatalog, event_id: str | None
+) -> FileReconciliation:
+    entries = {e.path: e for e in documents.inventory.entries}
+    stored = {f.path: f for f in catalog.source_files() if f.event_id == event_id}
+    mapping_by_file = {m.file_id: m for m in catalog.mappings()}
+
+    outcomes: Counter[str] = Counter()
+    problems: list[FileProblem] = []
+    ocr_only: list[str] = []
+    sha_mismatches: list[str] = []
+    text_mismatches: list[str] = []
+    for path, entry in sorted(entries.items()):
+        parsed = documents.parsed.get(path)
+        outcome, reason = _file_outcome(entry, parsed)
+        outcomes[outcome] += 1
+        if outcome == "ocr_only":
+            ocr_only.append(path)
+        elif outcome not in _NOT_PARSED_OUTCOMES:
+            problems.append(FileProblem(path=path, outcome=outcome, reason=reason))
+        held = stored.get(path)
+        if held is None:
+            continue
+        if held.source_sha256 != entry.sha256:
+            sha_mismatches.append(path)
+        fresh = _sha256(parsed.canonical_text) if isinstance(parsed, ParsedDocument) else None
+        kept = (
+            None
+            if held.text_id is None
+            else _sha256(catalog.text_document(held.text_id).canonical_text)
+        )
+        if fresh != kept:
+            text_mismatches.append(path)
+
+    identity: Counter[str] = Counter()
+    unversioned: list[UnversionedFile] = []
+    linked = 0
+    for path, held in sorted(stored.items()):
+        mapping = mapping_by_file.get(held.file_id)
+        if mapping is None:
+            unversioned.append(
+                UnversionedFile(path=path, identity_status="unmapped", doc_id_candidate=None)
+            )
+            continue
+        identity[mapping.identity_status.value] += 1
+        if mapping.version_key is None:
+            unversioned.append(
+                UnversionedFile(
+                    path=path,
+                    identity_status=mapping.identity_status.value,
+                    doc_id_candidate=mapping.doc_id_candidate,
+                )
+            )
+        else:
+            linked += 1
+    groups = documents.inventory.identical_content_groups
+    return FileReconciliation(
+        discovered=documents.inventory.file_count,
+        catalog_files=len(stored),
+        only_on_disk=tuple(sorted(set(entries) - set(stored))),
+        only_in_catalog=tuple(sorted(set(stored) - set(entries))),
+        sha_mismatches=tuple(sha_mismatches),
+        text_mismatches=tuple(text_mismatches),
+        parse_outcomes=dict(sorted(outcomes.items())),
+        parse_problems=tuple(problems),
+        ocr_only_paths=tuple(ocr_only),
+        identity_status=dict(sorted(identity.items())),
+        linked_to_version=linked,
+        unversioned=tuple(unversioned),
+        duplicate_content_groups=len(groups),
+        duplicate_extra_files=sum(len(g.paths) - 1 for g in groups),
+    )
+
+
+def _version_reconciliation(
+    catalog: VersionCatalog, chunk_config: ChunkConfig
+) -> VersionReconciliation:
+    classes: Counter[str] = Counter()
+    states: Counter[str] = Counter()
+    eligibility: Counter[str] = Counter()
+    excluded: list[ExcludedVersion] = []
+    chunks = {VersionClass.INDEXABLE_CONFIRMED: 0, VersionClass.INDEXABLE_PROVISIONAL: 0}
+    failures: list[str] = []
+    locations = 0
+    extra = 0
+    partial_ocr = 0
+    for version in catalog.versions():
+        document = None if version.text_id is None else catalog.text_document(version.text_id)
+        cls = classify_version(version.identity_state, document)
+        classes[cls.value] += 1
+        states[version.identity_state.value] += 1
+        eligibility[version.retrieval_eligibility.value] += 1
+        count = len(catalog.mappings_for(version.key))
+        locations += count
+        extra += count > 1
+        if cls not in _INDEXABLE:
+            excluded.append(ExcludedVersion(version_key=version.key, version_class=cls.value))
+            continue
+        assert document is not None
+        found = chunk_blocks(document, chunk_config)
+        verbatim = all(c.text and document.canonical_text[c.start : c.end] == c.text for c in found)
+        if not found or not verbatim:
+            failures.append(version.key)
+        chunks[cls] += len(found)
+        partial_ocr += any(b.citation_eligibility not in QUOTABLE for b in document.blocks)
+    return VersionReconciliation(
+        total=sum(classes.values()),
+        by_class=dict(sorted(classes.items())),
+        by_identity_state=dict(sorted(states.items())),
+        by_retrieval_eligibility=dict(sorted(eligibility.items())),
+        excluded=tuple(excluded),
+        locations=locations,
+        versions_with_extra_locations=extra,
+        partially_excluded_ocr=partial_ocr,
+        chunks_confirmed=chunks[VersionClass.INDEXABLE_CONFIRMED],
+        chunks_provisional=chunks[VersionClass.INDEXABLE_PROVISIONAL],
+        chunk_failures=tuple(failures),
+    )
+
+
+def catalog_baseline_digests(catalog_path: Path) -> tuple[str, str] | None:
+    """The ``(input_digest, plan_digest)`` the catalog recorded for its baseline, or ``None``."""
+    with VersionCatalog.open(catalog_path) as catalog:
+        for event in catalog.events():
+            if event.kind is EventKind.BASELINE_SNAPSHOT:
+                return event.input_digest, event.plan_digest
+    return None
+
+
+def corpus_readiness(
+    reference_root: Path,
+    catalog_path: Path,
+    *,
+    transcript_dir: Path,
+    chunk_config: ChunkConfig,
+    reference_dir: Path | None = None,
+) -> CorpusReadiness:
+    """Re-parse the whole reference corpus offline and reconcile it with the catalog baseline.
+
+    Files and versions are reconciled independently: physical files against the disk (hash,
+    parse outcome, link to a version), logical versions against the catalog (class, locations,
+    verbatim chunks). Reads only; writes nothing; makes no network or model call.
+    """
+    if not catalog_path.is_file():
+        raise CatalogError(f"{catalog_path.name} does not exist; build the catalog first")
+    documents = load_reference_documents(
+        reference_root, transcript_dir=transcript_dir, reference_dir=reference_dir
+    )
+    plan = plan_reference_documents(documents, reference_root)
+    with VersionCatalog.open(catalog_path) as catalog:
+        baselines = [e for e in catalog.events() if e.kind is EventKind.BASELINE_SNAPSHOT]
+        held = baselines[0] if baselines else None
+        event_id = held.event_id if held else None
+        return CorpusReadiness(
+            reference_root=str(reference_root),
+            catalog_file=catalog_path.name,
+            baseline=BaselineCheck(
+                event_id=event_id,
+                catalog_input_digest=held.input_digest if held else None,
+                fresh_input_digest=plan.input_digest,
+                catalog_plan_digest=held.plan_digest if held else None,
+                fresh_plan_digest=plan.plan_digest,
+            ),
+            files=_file_reconciliation(documents, catalog, event_id),
+            versions=_version_reconciliation(catalog, chunk_config),
+        )

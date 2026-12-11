@@ -164,6 +164,8 @@ def test_dry_run_report_prices_the_embedding_and_the_now_verified_chat_model(
         report["embedding"]["expected_cost_usd"]
     )
     assert report["chat"]["status"] == "priced"
+    # the "expected" figure is a labelled heuristic, never presented as a forecast
+    assert "heuristic" in report["chat"]["expected_basis"]
     assert float(report["chat"]["expected_cost_usd"]) > 0
     assert float(report["chat"]["max_cost_usd"]) >= float(report["chat"]["expected_cost_usd"])
     assert report["cumulative_cap_usd"] == "0.50"
@@ -444,3 +446,305 @@ def test_known_large_chunk_cli_flag_rejects_a_malformed_spec(
         ]
     )
     assert code == 2
+
+
+# --- Task 20: corpus-level readiness, --all selection, blocked full execution -----------------
+
+from datetime import UTC, datetime  # noqa: E402
+
+from app.ingestion.sample_indexing import AbortInfo, IndexRunResult, VersionOutcome  # noqa: E402
+from tests.unit.test_build_catalog import BROKEN, FILES  # noqa: E402
+
+
+@pytest.fixture
+def clean_root(tmp_path: Path) -> Path:
+    """The synthetic reference root without its one unparseable file (parsers are clean)."""
+    files = {path: data for path, data in FILES.items() if path != BROKEN}
+    return make_reference_root(tmp_path / "clean-reference", files)
+
+
+def validate_args(root: Path, catalog: Path, readiness: Path) -> list[str]:
+    return [
+        "--validate",
+        "--reference-root",
+        str(root),
+        "--transcript-dir",
+        str(root / "no-ocr"),
+        "--catalog",
+        str(catalog),
+        "--readiness-path",
+        str(readiness),
+    ]
+
+
+def all_dry_run_args(catalog: Path, readiness: Path) -> list[str]:
+    return [
+        "--all",
+        "--catalog",
+        str(catalog),
+        "--readiness-path",
+        str(readiness),
+        "--embedding-model",
+        "text-embedding-3-large",
+        "--chat-model",
+        "gpt-6.1-terra",
+        "--fallback-max-output-tokens",
+        "6000",
+        "--max-output-tokens",
+        "3000",
+        "--reasoning-effort",
+        "none",
+        "--max-retries",
+        "0",
+        "--usage-log",
+        str(catalog.parent / "no-usage.jsonl"),
+        "--calibration-manifest",
+        str(catalog.parent / "no-manifest.json"),
+    ]
+
+
+@pytest.fixture
+def ready(clean_root: Path, tmp_path: Path) -> tuple[Path, Path]:
+    catalog = tmp_path / "clean-catalog.sqlite"
+    build(clean_root, catalog)
+    return catalog, tmp_path / "ingest" / "readiness.json"
+
+
+def test_validate_writes_a_readiness_report_and_exits_zero_when_everything_reconciles(
+    clean_root: Path,
+    ready: tuple[Path, Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    catalog, readiness = ready
+    assert main(validate_args(clean_root, catalog, readiness)) == 0
+    printed = json.loads(capsys.readouterr().out)
+    stored = json.loads(readiness.read_text(encoding="utf-8"))
+    assert printed["ok"] is True and stored["ok"] is True
+    assert stored["digest"] == printed["digest"]
+    assert stored["files"]["discovered"] == stored["files"]["catalog_files"] == len(FILES) - 1
+    assert stored["versions"]["total"] == 2
+
+
+def test_validate_exits_one_and_still_reports_when_a_parser_problem_exists(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = make_reference_root(tmp_path / "reference")
+    catalog = tmp_path / "catalog.sqlite"
+    build(root, catalog)
+    readiness = tmp_path / "ingest" / "readiness.json"
+    assert main(validate_args(root, catalog, readiness)) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"] is False and report["parsers_clean"] is False
+    assert report["files"]["parse_problems"][0]["path"] == BROKEN
+    assert readiness.is_file()  # the failing report is kept for review, not discarded
+
+
+def test_all_dry_run_refuses_without_a_readiness_report(
+    ready: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    catalog, readiness = ready
+    assert main(all_dry_run_args(catalog, readiness)) == 2
+    assert "--validate" in capsys.readouterr().err
+
+
+def test_all_dry_run_refuses_a_readiness_report_that_is_not_clean(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = make_reference_root(tmp_path / "reference")
+    catalog = tmp_path / "catalog.sqlite"
+    build(root, catalog)
+    readiness = tmp_path / "ingest" / "readiness.json"
+    assert main(validate_args(root, catalog, readiness)) == 1
+    capsys.readouterr()
+    assert main(all_dry_run_args(catalog, readiness)) == 2
+    assert "not clean" in capsys.readouterr().err
+
+
+def test_all_dry_run_refuses_a_readiness_report_for_a_different_baseline(
+    clean_root: Path, ready: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    catalog, readiness = ready
+    assert main(validate_args(clean_root, catalog, readiness)) == 0
+    stored = json.loads(readiness.read_text(encoding="utf-8"))
+    stored["baseline"]["catalog_plan_digest"] = "0" * 64
+    readiness.write_text(json.dumps(stored), encoding="utf-8")
+    capsys.readouterr()
+    assert main(all_dry_run_args(catalog, readiness)) == 2
+    assert "baseline" in capsys.readouterr().err
+
+
+def test_all_dry_run_prints_the_selection_estimate_and_a_plan_hash(
+    clean_root: Path, ready: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    catalog, readiness = ready
+    main(validate_args(clean_root, catalog, readiness))
+    capsys.readouterr()
+    assert main(all_dry_run_args(catalog, readiness)) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["mode"] == "dry_run"
+    assert report["selection"] == {
+        "scope": "all_confirmed",
+        "versions": 2,
+        "excluded_by_class": {},
+        "provisional_not_selected": 0,
+    }
+    assert "per_version" not in report and report["per_version_count"] == 2
+    assert len(report["plan_hash"]) == 64
+    adaptive = report["adaptive_extraction"]
+    assert adaptive["worst_case_output_tokens_per_chunk"] == 9000  # 3000 first try + 6000 retry
+    # no ledger or calibration manifest here: the empirical figure is unknown, never invented
+    assert report["empirical_reference"] is None
+    # the plan hash is reproducible from the same inputs
+    assert main(all_dry_run_args(catalog, readiness)) == 0
+    assert json.loads(capsys.readouterr().out)["plan_hash"] == report["plan_hash"]
+
+
+def test_dry_run_adaptive_worst_case_bounds_both_attempts_of_a_truncated_chunk(
+    catalog_path: Path,
+) -> None:
+    common: dict[str, Any] = {
+        "catalog_path": catalog_path,
+        "workspace": DEFAULT_WORKSPACE,
+        "embedding_model": "text-embedding-3-large",
+        "embedding_dim": 1024,
+        "chat_model": "gpt-6.1-terra",
+        "chunk_config": CONFIG,
+        "max_retries": 0,
+        "max_run_cost_usd": Decimal("100"),
+        "max_output_tokens": 3000,
+    }
+    plain = build_dry_run_report(["WI-001@v2"], **common)
+    adaptive = build_dry_run_report(["WI-001@v2"], fallback_max_output_tokens=6000, **common)
+    chunks = plain["total_chunks"]
+    assert adaptive["chat"]["worst_case_output_tokens"] == chunks * 9000
+    assert plain["chat"]["worst_case_output_tokens"] == chunks * 3000
+    assert Decimal(adaptive["chat"]["max_cost_usd"]) > Decimal(plain["chat"]["max_cost_usd"])
+
+
+def test_dry_run_empirical_reference_comes_from_the_ledger_and_the_accepted_manifest(
+    catalog_path: Path, tmp_path: Path
+) -> None:
+    ledger = tmp_path / "usage.jsonl"
+    ledger.write_text(
+        "\n".join(
+            json.dumps(
+                {
+                    "timestamp": "2026-12-10T00:00:00+00:00",
+                    "kind": "chat",
+                    "model": "gpt-6.1-terra",
+                    "input_tokens": 1,
+                    "output_tokens": 1,
+                    "estimated_cost": cost,
+                    "actual_cost": cost,
+                    "version_keys": [],
+                    "note": None,
+                }
+            )
+            for cost in ("0.10", "0.20")
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                key: {
+                    "version_key": key,
+                    "canonical_sha256": "x",
+                    "config_fingerprint": "y",
+                    "chunk_count": 5,
+                    "status": "processed",
+                    "indexed_at": "2026-12-10T00:00:00+00:00",
+                }
+                for key in ("A@v1", "B@v1")
+            }
+        ),
+        encoding="utf-8",
+    )
+    report = build_dry_run_report(
+        ["WI-001@v2"],
+        catalog_path=catalog_path,
+        workspace=DEFAULT_WORKSPACE,
+        embedding_model="text-embedding-3-large",
+        embedding_dim=1024,
+        chat_model="gpt-6.1-terra",
+        chunk_config=CONFIG,
+        max_retries=0,
+        max_run_cost_usd=Decimal("100"),
+        usage_log=ledger,
+        calibration_manifest=manifest,
+    )
+    reference = report["empirical_reference"]
+    assert Decimal(reference["ledger_total_usd"]) == Decimal("0.30")
+    assert reference["calibration_chunks"] == 10
+    assert Decimal(reference["usd_per_chunk"]) == Decimal("0.03")
+    assert Decimal(reference["projected_usd"]) == Decimal("0.03") * report["total_chunks"]
+
+
+def test_all_execute_is_blocked_until_task_11_is_complete(
+    ready: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    catalog, readiness = ready
+    monkeypatch.setenv(EXECUTION_GATE, EXECUTION_GATE_VALUE)
+    monkeypatch.setenv("POLICYPILOT_MAX_RUN_COST_USD", "1000")
+    code = main([*all_dry_run_args(catalog, readiness), "--execute"])
+    assert code == 2
+    assert "Task 11" in capsys.readouterr().err
+
+
+def test_all_execute_needs_the_exact_plan_hash_even_after_task_11(
+    clean_root: Path,
+    ready: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    catalog, readiness = ready
+    main(validate_args(clean_root, catalog, readiness))
+    capsys.readouterr()
+    main(all_dry_run_args(catalog, readiness))
+    plan_hash = json.loads(capsys.readouterr().out)["plan_hash"]
+
+    monkeypatch.setattr(ingest_module, "NORMALIZATION_READY", True)
+    monkeypatch.setenv(EXECUTION_GATE, EXECUTION_GATE_VALUE)
+    monkeypatch.setenv("POLICYPILOT_MAX_RUN_COST_USD", "1000")
+    base = [*all_dry_run_args(catalog, readiness), "--execute"]
+    assert main(base) == 2
+    assert "--approve-plan" in capsys.readouterr().err
+    assert main([*base, "--approve-plan", "0" * 64]) == 2
+    assert "does not match" in capsys.readouterr().err
+    # even the exact hash does not start a paid full-corpus run in this task
+    assert main([*base, "--approve-plan", plan_hash]) == 2
+    assert "not enabled" in capsys.readouterr().err
+
+
+def test_keys_and_all_are_mutually_exclusive() -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["--keys", "A@v1", "--all"])
+    assert exc.value.code == 2
+
+
+def test_include_provisional_is_refused_without_all(
+    catalog_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert (
+        main(["--keys", "WI-001@v2", "--include-provisional", "--catalog", str(catalog_path)]) == 2
+    )
+    assert "--all" in capsys.readouterr().err
+
+
+def _result(*outcomes: VersionOutcome, aborted: AbortInfo | None = None) -> IndexRunResult:
+    stamp = datetime(2026, 12, 11, tzinfo=UTC).isoformat()
+    return IndexRunResult("r", stamp, stamp, tuple(outcomes), aborted)
+
+
+def test_run_exit_codes_distinguish_success_failure_budget_and_aborted_runs() -> None:
+    from scripts.ingest import run_exit_code
+
+    ok = VersionOutcome("A@v1", "processed")
+    bad = VersionOutcome("B@v1", "failed")
+    assert run_exit_code(_result(ok)) == 0
+    assert run_exit_code(_result(ok, bad)) == 1
+    assert run_exit_code(_result(bad, aborted=AbortInfo("budget", "B@v1", "E", "m"))) == 2
+    assert run_exit_code(_result(bad, aborted=AbortInfo("storage", "B@v1", "E", "m"))) == 3
+    assert run_exit_code(_result(bad, aborted=AbortInfo("unknown_write_state", "B", "E", "m"))) == 3

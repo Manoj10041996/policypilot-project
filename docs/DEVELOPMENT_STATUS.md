@@ -1,6 +1,9 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-11 (Task 19 — small-sample LightRAG indexing of `CPS-SOP-211@v1`/`@v2`:
+Last verified: 2026-12-11 (Task 20 — corpus-level ingestion orchestration, offline: **offline orchestration
+implemented and verified on branch `feat/initial-ingestion-orchestration` (committed there, not merged);
+full-corpus execution remains disabled pending Task 11, compatibility verification and budget approval**;
+Task 19 — small-sample LightRAG indexing of `CPS-SOP-211@v1`/`@v2`:
 **completed**; commit `1d51ecf`, `--no-ff` merge `d93c45e`, then two test-isolation corrections
 (`d72fae5` merged as `9cde090`; `be1dc43` merged as `df364d8`) after CI failed twice on pushed
 commits; CI run 48753214305 success on `df364d8`; cumulative paid spend $0.79547939 of the $1.00
@@ -974,6 +977,58 @@ Decisions D117–D124. No full-corpus indexing, no model change, no Task 20.
 11. **Not in this task:** retrieval orchestration, answering, normalization (Task 11), release
     application, further documents, any change to the model or the chunking.
 
+### Task 20 — Initial ingestion orchestration, offline (implemented on `feat/initial-ingestion-orchestration`; verified; committed there, not merged)
+
+Scope approved by the user (decisions 1–3 and corrections): offline orchestration only; Task 11
+stays mandatory before full-corpus retrieval indexing; no paid call, no full-corpus indexing, no
+sample rerun with a probe; failed-version retries only with `--retry-failed`. Task 19's chunking,
+extraction, cache, storage adapters and budget code are reused unchanged. No new module and no new
+test file were added.
+
+1. **`app/ingestion/catalog_build.py`:** `plan_reference_documents` (extracted from
+   `build_catalog`, so the build and the check derive their digests from the same code);
+   `classify_version`/`select_versions` (`INDEXABLE_CONFIRMED`, `INDEXABLE_PROVISIONAL`,
+   `BLOCKED_COLLISION`, `NO_TEXT`, `NO_QUOTABLE_TEXT`); `corpus_readiness`, which re-parses the whole
+   corpus offline and reconciles **files** and **versions** independently (and checks that they meet
+   only at the explicit file-to-version link); `catalog_baseline_digests`.
+2. **`app/ingestion/sample_indexing.py`:** atomic `save_manifest` (same-directory temporary file,
+   fsync, `os.replace`); an append-only fsynced JSONL journal that tolerates one torn final line;
+   `index_versions`, the failure-isolating loop over the unchanged `index_version`; `decide_action`
+   gained `retry_failed`; `compute_plan_hash`.
+3. **`scripts/ingest.py`:** `--validate`, `--all` (dry-run), `--include-provisional`, `--retry-failed`,
+   `--journal-path`, `--report-path`, `--readiness-path`, `--calibration-manifest`, `--approve-plan`;
+   the dry run gained the adaptive worst case, an empirical cost reference and a plan hash; `--all
+   --execute` is refused. The Task 19 flags, manifest format, workspaces and usage ledger are unchanged
+   (the existing end-to-end fake-execute test passes untouched).
+4. **Real corpus, `--validate` (about 65 s; `artifacts/ingest/readiness.json`, digest
+   `f1822d20…193cf`):** `ok`, `reconciled`, `parsers_clean`, baseline digests equal a fresh parse.
+   *Files:* 364 discovered = 364 in the catalog; 0 only on disk, 0 only in the catalog, 0 hash or text
+   mismatches; 357 `parsed_text` + 7 `ocr_only`; **0 failed, 0 unsupported, 0 empty**; identity
+   338 resolved, 4 collision, 21 unresolved (20 emails + 1), 1 ambiguous path; 342 linked to a version
+   and 22 unversioned; 2 identical-content groups (2 extra files). *Versions:* 338 = 218
+   indexable-confirmed + 111 indexable-provisional + 2 blocked collisions (`DOP-210@v2`, `DOP-211@v2`)
+   + 7 OCR-only without quotable text; 342 locations over 338 versions (4 have more than one); 0
+   partially excluded OCR versions; 2403 + 524 = 2927 chunks, 0 not verbatim.
+5. **Dry run (`--all`, Task 19 extraction settings, offline):** default selection **218 confirmed
+   versions, 2403 chunks**; with `--include-provisional` 329 versions, 2927 chunks. Worst-case
+   ceiling (adaptive policy: every chunk truncates at 3000 and is retried at 6000, both billed):
+   **$119.86** (confirmed) and **$145.97** (with provisional); both exceed the $1.00 cap. Empirical
+   reference (cumulative ledger $0.79547939 ÷ the 26 chunks of the accepted sample = $0.030595 per
+   chunk): **$73.52** (2403 chunks) and **$89.55** (2927 chunks); the user's $0.03 × 2927 = $87.81.
+   The legacy "expected" figure ($14.80 / $18.02) is a quarter-of-the-allowance heuristic that
+   understates what Task 19 observed; it is now labelled as such. Entity and relationship embeddings
+   are an assumption and merge summarization is excluded (`merge_summarization_risk`). Plan hashes
+   `e4f40d2f…1643f0` (confirmed) and `955efeca…1546d` (with provisional).
+6. **Sample rerun, offline from existing records:** planning `CPS-SOP-211@v1`/`@v2` from the real
+   catalog with the accepted Task 19 settings reproduces `manifest_v2.json` exactly (12 and 14 chunks,
+   same content hash, same configuration fingerprint), so `decide_action` returns `skip`. The
+   idempotent rerun and the recovery paths are proven with fakes (`test_sample_indexing.py`).
+7. **Status:** the offline orchestration (readiness, `--all` planning, journaled failure-isolating execution
+   of named versions) is implemented. **Full-corpus execution remains disabled** pending Task 11, a
+   compatibility verification and a separate budget approval (D128).
+8. **Not done:** any paid call, availability probe, extraction pilot or model evaluation; full-corpus
+   indexing; Task 11; commit, merge, push; Task 21.
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -1103,6 +1158,10 @@ Decisions D117–D124. No full-corpus indexing, no model change, no Task 20.
 | D122 | A changed generation configuration is applied in a fresh workspace, never by deleting cache: `adelete_by_doc_id` always keeps `delete_llm_cache=False` (D112), and a config-only change is refused unless `--allow-reindex` is given | Task 19; D112 stays in force |
 | D123 | An interrupted custom-chunk document is resumed by repeating the same `ainsert_custom_chunks` call with the original chunks (LightRAG derives the operation id from the input), never by the generic enqueue pipeline | Task 19; found when a real run was killed mid-document |
 | D124 | A failed run's workspace and its diagnostic artifacts are preserved as found and are never silently restored or wiped; reserved Pinecone `__pp_barrier__` records are excluded from semantic counts | Task 19; `task19sample` and its snapshot are kept |
+| D125 | Provisional identities (a single source gave the version) are classified `indexable_provisional` and are **not** selected by `--all` unless `--include-provisional` is given; lifecycle eligibility is not consulted at index time (all 336 non-collision versions are `undetermined`, D66) and stays a retrieval-time filter. Default selection: 218 confirmed versions | Task 20 correction; ingestion rules §4 |
+| D126 | A run continues past a failure only when the error is document-specific (`IndexingNeedsAttentionError`, `ReindexApprovalRequiredError`, `IncompleteChatResponseError`) and the document's row is read back as settled (not `processing`); a budget, storage (Pinecone, graph) or unknown error, an unreadable row or a row still `processing` stops the run and leaves the remaining versions `not_attempted`. Every version is journaled (`started` before any write; `processed`, `skipped`, `failed`, `aborted` after) with an fsync; a version whose last event is `failed` or `aborted` is not retried without `--retry-failed`. Exit codes: 1 failures, 2 budget stop, 3 storage or unknown stop | Task 20 decisions 3 and corrections |
+| D127 | The plan hash binds the selected versions with their content hashes, the whole extraction configuration (chunking, models, dimension, output allowance, reasoning effort, adaptive fallback, known-large chunks, retries), the parser-preflight digest, the catalog baseline digests and the workspace. `output_token_param` is bound as `None` until the paid availability probe confirms it; the per-version `config_fingerprint` binds the confirmed value at execution | Task 20 correction |
+| D128 | Full-corpus `--all --execute` is refused by the module constant `NORMALIZATION_READY = False` (Task 11); even when it is flipped, an exact `--approve-plan` hash is required and the execution wiring is not enabled (`NotImplementedError`) until its own approved increment | Task 20 decision 1 |
 
 ## 5. Verification results
 
@@ -1548,6 +1607,16 @@ Task 19 is completed. No decision numbers were added or changed; D1–D124 are u
 documentation commit that records this is itself not recorded here, so no further documentation
 commit is needed to cite its own CI result.
 
+### Task 20 (local verification before commit, on `feat/initial-ingestion-orchestration`)
+
+| Check | Result |
+|:--|:--|
+| Focused suites | `test_sample_indexing`, `test_ingest_cli`, `test_build_catalog`: 97 passed; the real-corpus readiness integration test (`test_catalog_corpus.py -k readiness`): 1 passed in 111 s |
+| Red/green | Each new test group was run before its code and failed on the missing feature (import errors, 13 failing CLI tests); a deliberate mutation (provisional treated as confirmed) was caught by `test_classify_version_…` and reverted |
+| Credential-free, cold-cache clean room | A copy of the working tree without `.env`, credentials, corpus or artifacts, its own locked environment (`uv sync --locked --offline`), empty `TIKTOKEN_CACHE_DIR` and `DATA_GYM_CACHE_DIR`: `scripts.check` all 4 PASS, **1902 passed, 74 skipped, 22 deselected**, 67 s; both cache directories were still empty afterwards. A first attempt that reused the original `.venv` failed only `test_app_imports_outside_project_root` (the editable install pointed at the original root; a method artefact, not a product failure) |
+| Local full run (corpus present, real `.env`) | `scripts.check` all 4 PASS: `ruff format --check`, `ruff check`, `mypy app scripts` (strict), `pytest -m "not live and not ocr"`: **1965 passed, 11 skipped, 22 deselected**, 576 s |
+| Not run | Linux container run (Docker image `ghcr.io/astral-sh/uv:0.11.4-python3.13-trixie`); any live, paid or Docker test; CI for this work; merge, push |
+
 ## 6. Pending work
 
 | Item | When |
@@ -1564,6 +1633,7 @@ commit is needed to cite its own CI result.
 | `.claude/settings.json`, `.claude/hooks/check_command.py`, `.claude/rules/frontend.md` (`ingestion.md` supplied 2026-12-07; `evaluation.md` committed with `27e16dd`) | When supplied by the user |
 | Private Pinecone delete-LSN diagnostic (`tests/integration/test_pinecone_delete_lsn_diagnostic.py`): deferred and unapproved; its gate `POLICYPILOT_PINECONE_DELETE_LSN_DIAGNOSTIC` must be renamed (the strict settings loader rejects unknown `POLICYPILOT_*` names) before it can run | Only if the delete-LSN design question is reopened |
 | `RETIRED_BY`/`CHANGES_RULE` lineage edges (need release events) | Releases — needs a plan and approval |
+| **Task 20 follow-ups:** full-corpus `--all --execute` wiring (production workspace, its own ledger, `--approve-plan` check against a fresh dry run), after Task 11 and a separate budget approval above the $1.00 cap; the decision whether the 111 provisional versions (524 chunks) are indexed; a Linux-container run of the Task 20 tests | Indexing — needs a plan and approval |
 | Bulk real-corpus indexing into LightRAG with the production stores (Neo4j graph, Pinecone vectors); the future ingestion implementation must use `ainsert_custom_chunks` for document-version identities (D111) and keep `delete_llm_cache=False` unless no surviving version shares the deleted version's exact text (D112) | Indexing — needs a plan and approval; depends on Task 11. A two-version sample exists (Task 19); a changed generation configuration needs a fresh workspace (D122) |
 
 ## 7. Unresolved issues and risks
@@ -1741,6 +1811,25 @@ commit is needed to cite its own CI result.
     Windows run and a Linux container run found no further dependency, but a future test that
     constructs `LightRAG` without them will fail only in CI. Clean-room runs must also use empty
     `TIKTOKEN_CACHE_DIR` and `DATA_GYM_CACHE_DIR`, not only a missing `.env`.
+54. **Task 20, cost.** The worst case ($119.86 for 2403 chunks; $145.97 with the provisional versions) is a
+    ceiling, not a forecast. The empirical reference ($73.52 / $89.55) divides the whole Task 19 ledger
+    (failed pilots, an abandoned run and $0.0797 of unsettled reservations included) by only 26
+    chunks of one document family, so it carries large uncertainty. Entity and relationship embeddings
+    are an assumed 110 tokens per chunk and merge-summarization calls are not in the combined figure.
+    Both exceed the $1.00 cap by two orders of magnitude; a real run needs its own cap and approval.
+55. **Task 20, plan hash and the probe.** `output_token_param` is `None` in the plan hash until the paid
+    availability probe confirms it, so a hash approved offline does not by itself pin that value (the
+    per-version fingerprint does at execution). The dry run reads the Task 19 ledger and the accepted
+    manifest `manifest_v2.json` by default for its empirical figure.
+56. **Task 20, readiness scope.** `--validate` compares fresh parses with the catalog baseline; it cannot
+    detect a defect that both the parser and the catalog share, and it is not a parser accuracy test
+    (OCR accuracy still failed, D57). The 111 provisional versions are reconciled but unselected by
+    default (D125). The journal protects against a crash, a torn final line and an unknown write state,
+    not against a deliberately edited journal; pytest runs on Linux were not repeated for these tests.
+57. **Task 20, failure policy limits.** A document-specific failure is still detected only by the three
+    exception types in D126 (and their `__cause__`/`__context__` chain); any other error stops the run,
+    which is conservative but means a new document-specific error type needs adding there. The
+    Pinecone adapter buffers writes, so a storage error is always run-stopping.
 
 ## 8. Missing implementation components
 
@@ -1752,7 +1841,7 @@ commit is needed to cite its own CI result.
 | Normalization/fingerprinting (required before retrieval indexing; the version catalog exists, D62–D70) | `app/ingestion/` | Parsing/catalog |
 | Baseline lifecycle derivation and persisted eligibility (pure eligibility rules exist, D71–D80) | `app/lifecycle/`, `app/storage/` | Parsing/catalog |
 | Pinecone LightRAG adapter (implemented; verified offline and by seven live smoke tests, Task 17; merged and pushed, CI success); native Neo4j graph storage for LightRAG, with a database guard and workspace isolation (implemented and verified offline and against the live container, Task 18; merged and pushed, CI success) | `app/storage/` | Storage compatibility |
-| Indexing and retrieval; Task 19 added a two-version sample indexing path (`app/ingestion/chunking.py`, `app/ingestion/sample_indexing.py`, `app/retrieval/`, `scripts/ingest.py`; merged and pushed, CI success; no bulk indexing, no retrieval orchestration); `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
+| Indexing and retrieval; Task 19 added a two-version sample indexing path (`app/ingestion/chunking.py`, `app/ingestion/sample_indexing.py`, `app/retrieval/`, `scripts/ingest.py`; merged and pushed, CI success; no bulk indexing, no retrieval orchestration); Task 20 added offline corpus readiness (`--validate`), `--all --dry-run` planning and recoverable, failure-isolating execution of named versions (implemented on its feature branch; full-corpus execution disabled pending Task 11, compatibility verification and budget approval); `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
 | Deadline, SQL and regulation tools | `app/tools/` | Tools |
 | Agent, answer generation, citation validation | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
 | Change feed processor | `app/lifecycle/`, `scripts/apply_changes.py` | Releases |

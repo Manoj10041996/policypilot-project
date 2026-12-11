@@ -270,3 +270,132 @@ def test_a_file_that_is_not_a_catalog_is_refused_and_kept(root: Path, tmp_path: 
     with pytest.raises(CatalogSchemaError):
         build(root, path)
     assert digest(path) == before
+
+
+# --- Task 20: corpus readiness (file-level and version-level reconciliation) -------------------
+
+from app.ingestion.catalog_build import (  # noqa: E402
+    CorpusReadiness,
+    VersionClass,
+    classify_version,
+    corpus_readiness,
+    select_versions,
+)
+from app.ingestion.chunking import ChunkConfig  # noqa: E402
+from app.storage.catalog_models import VersionIdentityState  # noqa: E402
+from tests.unit.metadata_builders import document, para  # noqa: E402
+
+READY_CHUNKS = ChunkConfig(target_chars=1500, overlap_chars=150)
+
+
+def readiness(root: Path, catalog: Path) -> CorpusReadiness:
+    return corpus_readiness(
+        root, catalog, transcript_dir=root / "no-ocr", chunk_config=READY_CHUNKS
+    )
+
+
+@pytest.fixture
+def built(root: Path, tmp_path: Path) -> Path:
+    path = tmp_path / "catalog.sqlite"
+    build(root, path)
+    return path
+
+
+def test_classify_version_never_assumes_provisional_or_text_less_versions_are_indexable() -> None:
+    text = document(para("Quotable policy text."))
+    ocr = document(para("Recognized only."), ocr=True)
+    confirmed, provisional = VersionIdentityState.CONFIRMED, VersionIdentityState.PROVISIONAL
+    assert classify_version(confirmed, text) is VersionClass.INDEXABLE_CONFIRMED
+    assert classify_version(provisional, text) is VersionClass.INDEXABLE_PROVISIONAL
+    assert classify_version(VersionIdentityState.COLLISION, None) is VersionClass.BLOCKED_COLLISION
+    assert classify_version(confirmed, None) is VersionClass.NO_TEXT
+    assert classify_version(confirmed, ocr) is VersionClass.NO_QUOTABLE_TEXT  # D57
+    assert classify_version(confirmed, document(para("  "))) is VersionClass.NO_QUOTABLE_TEXT
+
+
+def test_select_versions_defaults_to_confirmed_identities_only(built: Path) -> None:
+    assert select_versions(built) == ("WI-001@v1", "WI-001@v2")
+    assert select_versions(built, include_provisional=True) == ("WI-001@v1", "WI-001@v2")
+
+
+def test_readiness_reconciles_files_and_versions_independently(root: Path, built: Path) -> None:
+    report = readiness(root, built)
+    files, versions = report.files, report.versions
+
+    # physical files: every one is on disk and in the catalog, each in exactly one parse outcome
+    assert files.discovered == files.catalog_files == len(FILES)
+    assert files.only_on_disk == files.only_in_catalog == ()
+    assert files.sha_mismatches == files.text_mismatches == ()
+    assert files.parse_outcomes == {"not_structurally_valid": 1, "parsed_text": 6}
+    assert [(p.path, p.outcome) for p in files.parse_problems] == [
+        (BROKEN, "not_structurally_valid")
+    ]
+    assert files.identity_status == {"ambiguous_path": 1, "resolved": 3, "unresolved": 3}
+    assert files.linked_to_version == 3
+    assert sorted(f.path for f in files.unversioned) == sorted([MATRIX, MAIL, STRAY, BROKEN])
+    assert files.duplicate_content_groups == 1  # CURRENT and COPY share their bytes
+    assert files.duplicate_extra_files == 1
+
+    # logical versions: a different inventory with its own total; the link to files is explicit
+    assert versions.total == 2
+    assert versions.by_class == {"indexable_confirmed": 2}
+    assert versions.excluded == ()
+    assert versions.locations == 3  # v1 once, v2 in two places
+    assert versions.versions_with_extra_locations == 1
+    assert versions.chunks_confirmed == 2 and versions.chunks_provisional == 0
+    assert versions.chunk_failures == ()
+
+    assert report.baseline.matches
+    assert not report.parsers_clean  # the unparseable file is reported, not hidden
+    assert report.reconciled and not report.ok
+
+
+def test_readiness_reports_a_changed_file_as_a_baseline_drift(root: Path, built: Path) -> None:
+    (root / CORPUS_RELATIVE_PATH / CURRENT).write_bytes(page("WI-001", "2", "Edited steps."))
+    report = readiness(root, built)
+    assert not report.baseline.matches
+    assert report.files.sha_mismatches == (CURRENT,)
+    assert report.files.text_mismatches == (CURRENT,)
+    assert not report.reconciled
+
+
+def test_readiness_reports_files_missing_from_disk_or_from_the_catalog(
+    root: Path, built: Path
+) -> None:
+    (root / CORPUS_RELATIVE_PATH / HISTORY).unlink()
+    extra = "wiki/OpsWiki/new-page.html"
+    (root / CORPUS_RELATIVE_PATH / extra).write_bytes(page("WI-002", "1", "New."))
+    report = readiness(root, built)
+    assert report.files.only_in_catalog == (HISTORY,)
+    assert report.files.only_on_disk == (extra,)
+    assert not report.baseline.matches and not report.reconciled
+
+
+def test_readiness_separates_unsupported_empty_and_failed_parses(tmp_path: Path) -> None:
+    files = {
+        **FILES,
+        "wiki/OpsWiki/notes.txt": b"plain text is not a supported format",
+        "wiki/OpsWiki/zero-bytes.html": b"",
+    }
+    root = make_reference_root(tmp_path / "reference", files)
+    catalog = tmp_path / "catalog.sqlite"
+    build(root, catalog)
+    report = readiness(root, catalog)
+    outcomes = {p.path: p.outcome for p in report.files.parse_problems}
+    assert outcomes == {
+        BROKEN: "not_structurally_valid",
+        "wiki/OpsWiki/notes.txt": "unsupported",
+        "wiki/OpsWiki/zero-bytes.html": "empty_file",
+    }
+    assert report.files.discovered == report.files.catalog_files == len(files)
+    assert sum(report.files.parse_outcomes.values()) == len(files)
+    assert not report.parsers_clean
+
+
+def test_readiness_digest_is_stable_and_reflects_the_reconciled_content(
+    root: Path, built: Path
+) -> None:
+    first, second = readiness(root, built), readiness(root, built)
+    assert first.digest == second.digest
+    (root / CORPUS_RELATIVE_PATH / CURRENT).write_bytes(page("WI-001", "2", "Edited steps."))
+    assert readiness(root, built).digest != first.digest

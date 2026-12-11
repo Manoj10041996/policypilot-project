@@ -17,7 +17,13 @@ from pathlib import Path
 
 import pytest
 
-from app.ingestion.catalog_build import BuildOutcome, BuildSummary, build_catalog
+from app.ingestion.catalog_build import (
+    BuildOutcome,
+    BuildSummary,
+    build_catalog,
+    corpus_readiness,
+)
+from app.ingestion.chunking import ChunkConfig
 from app.ingestion.inventory import CORPUS_RELATIVE_PATH, REGISTRY_RELATIVE_PATH
 from app.ingestion.models import CitationEligibility
 from app.storage.catalog import VersionCatalog
@@ -189,3 +195,41 @@ def test_rebuilding_the_same_baseline_changes_nothing(built: tuple[BuildSummary,
     again = build_catalog(REFERENCE_ROOT, path, transcript_dir=TRANSCRIPTS)
     assert again.outcome is BuildOutcome.UNCHANGED
     assert hashlib.sha256(path.read_bytes()).hexdigest() == before
+
+
+def test_readiness_reconciles_the_real_files_and_versions_independently(
+    built: tuple[BuildSummary, Path],
+) -> None:
+    """Task 20: the whole supplied corpus is re-parsed offline and reconciled twice, once as
+    physical files and once as logical document versions (the two totals differ on purpose)."""
+    if not (TRANSCRIPTS / "generation.json").is_file():
+        pytest.skip("OCR transcripts are absent: the scanned PDFs cannot be parsed")
+    _, path = built
+    report = corpus_readiness(
+        REFERENCE_ROOT,
+        path,
+        transcript_dir=TRANSCRIPTS,
+        chunk_config=ChunkConfig(target_chars=1500, overlap_chars=150),
+    )
+    files, versions = report.files, report.versions
+
+    assert report.baseline.matches  # a fresh parse of the corpus equals the recorded baseline
+    assert files.discovered == files.catalog_files == len(corpus_files())
+    assert files.only_on_disk == files.only_in_catalog == ()
+    assert files.sha_mismatches == files.text_mismatches == ()
+    assert sum(files.parse_outcomes.values()) == files.discovered
+    assert files.parse_problems == ()  # no unsupported, failed or empty file in the supplied corpus
+    assert set(files.parse_outcomes) == {"parsed_text", "ocr_only"}
+    assert len(files.ocr_only_paths) == files.parse_outcomes["ocr_only"] == 7
+    assert files.linked_to_version + len(files.unversioned) == files.catalog_files
+
+    assert versions.total == len(VersionCatalog.open(path).versions())
+    assert sum(versions.by_class.values()) == versions.total
+    assert versions.locations == files.linked_to_version  # files and versions meet only here
+    assert {v.version_key for v in versions.excluded if v.version_class == "blocked_collision"} == {
+        "DOP-210@v2",
+        "DOP-211@v2",
+    }
+    assert versions.by_class["no_quotable_text"] == 7  # the OCR-only versions are excluded (D57)
+    assert versions.chunk_failures == ()
+    assert report.reconciled and report.parsers_clean and report.ok
