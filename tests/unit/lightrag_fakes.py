@@ -71,6 +71,7 @@ def build_rag(
     cosine_threshold: float = 0.2,
     max_source_ids_per_entity: int = 200,
     max_source_ids_per_relation: int = 200,
+    llm_model_name: str = "gpt-4o-mini",
 ) -> LightRAG:
     """A LightRAG instance over real file-backed storages (JSON KV/status, no network)."""
     return LightRAG(
@@ -82,6 +83,7 @@ def build_rag(
         vector_storage=vector_storage,
         embedding_func=embedding_func(),
         llm_model_func=llm,
+        llm_model_name=llm_model_name,
         tokenizer=Tokenizer(model_name="stub", tokenizer=StubTokenizer()),
         entity_extract_max_gleaning=0,
         vector_db_storage_cls_kwargs={"cosine_better_than_threshold": cosine_threshold},
