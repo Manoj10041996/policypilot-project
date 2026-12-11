@@ -29,6 +29,7 @@ class DropReason(StrEnum):
     BAD_VERSION_KEY = "bad_version_key"  # the record's document id is not a ``DOC@vN`` key
     UNKNOWN_VERSION = "unknown_version"  # the catalog has no canonical text for that version
     TEXT_NOT_CANONICAL = "text_not_canonical"  # the stored text is not in the canonical text
+    CHUNK_NOT_FOUND = "chunk_not_found"  # the graph tracks a chunk the chunk store no longer has
 
 
 class ChunkSpan(BaseModel):
@@ -93,3 +94,13 @@ class RetrievalResult(BaseModel):
     candidates: tuple[CandidateChunk, ...]
     dropped: tuple[DroppedCandidate, ...] = ()
     raw_records: Annotated[int, Field(ge=0)] = 0  # records the store returned, before any drop
+
+
+class GraphRetrievalResult(RetrievalResult):
+    """Graph candidates plus what the bounded traversal did, so limits are never silent."""
+
+    expanded_entities: tuple[str, ...] = ()  # entities whose provenance was read, in visit order
+    fanout_truncated: bool = False  # some entity had more neighbours than ``max_fanout``
+    visited_limit_reached: bool = False  # some entity was not visited because of ``max_visited``
+    chunk_limit_reached: bool = False  # more candidate chunks existed than ``max_chunks``
+    truncated_provenance: int = 0  # entities/relations whose chunk list is only the graph's own
