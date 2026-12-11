@@ -1,7 +1,8 @@
 # PolicyPilot — Development Status
 
 Last verified: 2026-12-11 (Task 21 — evidence retrieval, graph-linked retrieval, as-of enforcement and
-conflict resolution, offline: **implemented and reviewed on `feat/evidence-retrieval`, committed locally, not merged or pushed**;
+conflict resolution, offline: **completed**; commits `ae11a95`..`99645ef` on `feat/evidence-retrieval`, `--no-ff` merge `5753cca`, pushed; CI run
+48791950197 success on `5753cca`;
 see Task 21 below. Previous: Task 20 — corpus-level ingestion orchestration, offline: **completed**; commit
 `ca558c0` on `feat/initial-ingestion-orchestration`, `--no-ff` merge `ee080da`, pushed; CI run
 48760977352 success on `ee080da`. Full-corpus execution remains disabled pending Task 11, compatibility
@@ -1031,7 +1032,7 @@ test file were added.
 8. **Not done:** any paid call, availability probe, extraction pilot or model evaluation; full-corpus
    indexing; Task 11; commit, merge, push; Task 21.
 
-### Task 21 — Evidence retrieval, as-of enforcement and conflict resolution (implemented and reviewed; four feature commits and one documentation commit on `feat/evidence-retrieval`; **not merged or pushed**)
+### Task 21 — Evidence retrieval, as-of enforcement and conflict resolution (completed; four feature commits `ae11a95`, `b8658f6`, `a527725`, `e274de5` and documentation commit `99645ef` on `feat/evidence-retrieval`, `--no-ff` merge `5753cca`; pushed, CI run 48791950197 success)
 
 Scope approved by the user with twelve conditions: injected lifecycle facts reusing the existing
 eligibility engine (missing or unresolved eligibility fails closed); authority, scope and explicit
@@ -1078,10 +1079,10 @@ outside this task.
    | 3 | `feat: enforce as-of retrieval` | `eligible.py`, `tests/unit/test_retrieval_eligibility.py`, `tests/regression/test_retrieval_temporal_leakage.py` | pass; 89 tests (`a527725`) |
    | 4 | `feat: resolve policy conflicts with evidence` | `conflicts.py`, `tests/unit/test_retrieval_conflicts.py` (imports `Gate` and `validate_decisions` from slice 3) | pass; 117 tests (`e274de5`) |
 
-   The documentation update (this section) is a fifth, separate commit. Not merged into `main`, not pushed.
+   The documentation update (this section) is a fifth, separate commit.
 7. **Not done:** any live test, paid call or Pinecone/Neo4j run; the section 10 focused evaluations
    (`scripts.run_evaluation` and `scripts.ask` do not exist); baseline lifecycle derivation; claim
-   extraction; commit, merge, push; any further task.
+   extraction; any further task. All documented limitations (items 58–67) are unchanged by the merge.
 
 ## 4. Decisions
 
@@ -1679,8 +1680,27 @@ commit is needed to cite its own CI result.
 | Red/green | Each slice's tests were written first and failed on the missing module (`ModuleNotFoundError`); the review corrections were written first and failed (signature and behaviour errors) before the code was changed |
 | Retrieval suites | `test_retrieval_vector` 30, `test_retrieval_graph` 19, `test_retrieval_eligibility` 28, `test_retrieval_conflicts` 28, regression `test_retrieval_temporal_leakage` 12: 117 in all, all passing |
 | Per-commit checks | Each commit extracted with `git archive` into a scratch directory (`app` imported from the extraction): format, lint and strict `mypy app scripts` pass at all four, with 30, 49, 89 and 117 tests passing (before committing, a first stage-1 snapshot failed the format check on a hand-trimmed `models.py`; it was formatted and rechecked, and the committed version passes) |
-| Local full gate (corpus present) | `uv run python -m scripts.check` all 4 PASS on the final code (after the review corrections and the override scope rule): **2082 passed, 11 skipped, 22 deselected**, 632 s. A gate on the committed branch tip is reported in the session, not here |
+| Local full gate (corpus present) | `uv run python -m scripts.check` all 4 PASS on the final code (after the review corrections and the override scope rule): **2082 passed, 11 skipped, 22 deselected**, 632 s. A gate on the committed branch tip passed the same way (**2082 passed, 11 skipped, 22 deselected**, 502 s) |
 | Not run | Any live, paid or Docker test; a credential-free cold-cache clean-room run; a Linux run; CI; the section 10 focused evaluations (the commands do not exist); merge, push |
+
+### Task 21 post-merge verification and CI (2026-12-11)
+
+`feat/evidence-retrieval` (`99645ef`, tree `a055ddff`) was merged with `--no-ff` into `main` as
+`5753cca` (parents `c45ee63` and `99645ef`; tree equal to the branch tree). The branch is kept.
+
+| Step | Result |
+|:--|:--|
+| Baseline before the merge | Branch clean; after a fetch `main` equalled `origin/main` at `c45ee63` (0 ahead, 0 behind); the branch forked directly from it. The first `git merge` attempt failed on a command-line mistake (`-F -` is not supported by `git merge`) before changing anything; it was repeated with `-m` |
+| Clean room, credential-free and cold-cache | A local clone of `main` (so `.git` is present) with no `.env`, corpus, artifacts or credentials, credential-like variables removed from the process, its own locked environment (`uv lock --check`: 102 packages; `uv sync --locked --offline`), empty `TIKTOKEN_CACHE_DIR` and `DATA_GYM_CACHE_DIR`: `scripts.check` all 4 PASS, **2019 passed, 74 skipped, 22 deselected**, 111 s; both caches stayed empty. A first attempt used `git archive` (no `.git`) and failed exactly one test, `test_git_state_is_collected_from_a_repository_or_reported_as_unknown`, which needs a repository; this is an artefact of that method (the test predates Task 21 and is unrelated), not a product failure, and no test was changed |
+| Static checks on the merge diff | 12 files, +2565/−2; `git fsck --full` reported only dangling objects; `git diff --check` clean; no forbidden path, secret pattern or CRLF; `CLAUDE.md`, `pyproject.toml`, `uv.lock` unchanged |
+| Push | `origin/main` re-fetched unchanged at `c45ee63`; `git push origin main` without force: `c45ee63..5753cca` |
+| CI run 48791950197 on `5753cca` | **Success.** Offline quality checks job: format, lint, types and tests PASS; **2029 passed, 64 skipped, 22 deselected**, 45 s of tests on Linux. It reconciles with the clean room: 2019 + 74 = 2029 + 64 = 2093 tests, the 10 Windows-only skips run on Linux. `pages-build-deployment` run 48791947337 also succeeded |
+| Not run | Any paid call, live or Docker test; the section 10 focused evaluations (commands do not exist); Task 22 |
+
+**Task 21 is completed.** Retrieval stays offline: lifecycle decisions are injected, the real corpus has
+none yet (item 58), and every limitation in items 58–67 still applies. The documentation commit that
+records this is itself not recorded here, so no further documentation commit is needed to cite its own
+CI result.
 
 ### Task 20 (local verification before commit, on `feat/initial-ingestion-orchestration`)
 
@@ -1969,7 +1989,7 @@ result.
 | Normalization/fingerprinting (required before retrieval indexing; the version catalog exists, D62–D70) | `app/ingestion/` | Parsing/catalog |
 | Baseline lifecycle derivation and persisted eligibility (pure eligibility rules exist, D71–D80) | `app/lifecycle/`, `app/storage/` | Parsing/catalog |
 | Pinecone LightRAG adapter (implemented; verified offline and by seven live smoke tests, Task 17; merged and pushed, CI success); native Neo4j graph storage for LightRAG, with a database guard and workspace isolation (implemented and verified offline and against the live container, Task 18; merged and pushed, CI success) | `app/storage/` | Storage compatibility |
-| Indexing and retrieval; Task 19 added a two-version sample indexing path (`app/ingestion/chunking.py`, `app/ingestion/sample_indexing.py`, `app/retrieval/`, `scripts/ingest.py`; merged and pushed, CI success; no bulk indexing, no retrieval orchestration); Task 20 added offline corpus readiness (`--validate`), `--all --dry-run` planning and recoverable, failure-isolating execution of named versions (merged and pushed, CI success; full-corpus execution disabled pending Task 11, compatibility verification and budget approval); `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval; Task 21 added offline candidate retrieval, as-of enforcement and conflict resolution (`app/retrieval/models.py`, `canonical.py`, `vector.py`, `graph.py`, `eligible.py`, `conflicts.py`; implemented, reviewed, not yet committed; lifecycle decisions are injected, no real corpus wiring) | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
+| Indexing and retrieval; Task 19 added a two-version sample indexing path (`app/ingestion/chunking.py`, `app/ingestion/sample_indexing.py`, `app/retrieval/`, `scripts/ingest.py`; merged and pushed, CI success; no bulk indexing, no retrieval orchestration); Task 20 added offline corpus readiness (`--validate`), `--all --dry-run` planning and recoverable, failure-isolating execution of named versions (merged and pushed, CI success; full-corpus execution disabled pending Task 11, compatibility verification and budget approval); `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval; Task 21 added offline candidate retrieval, as-of enforcement and conflict resolution (`app/retrieval/models.py`, `canonical.py`, `vector.py`, `graph.py`, `eligible.py`, `conflicts.py`; merged and pushed, CI success; lifecycle decisions are injected, no real corpus wiring) | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
 | Deadline, SQL and regulation tools | `app/tools/` | Tools |
 | Agent, answer generation, citation validation | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
 | Change feed processor | `app/lifecycle/`, `scripts/apply_changes.py` | Releases |
