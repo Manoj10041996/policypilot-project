@@ -4,12 +4,41 @@ Construction only (never ``initialize_storages()``, so no Neo4j/Pinecone connect
 attempted here); real connections are exercised only by the approved dry-run/execute paths.
 """
 
+import socket
 from pathlib import Path
+from typing import NoReturn
+
+import pytest
 
 from app.retrieval.lightrag_app import build_sample_lightrag
 from app.storage import pinecone_vector as pv
 from tests.unit.lightrag_fakes import embedding_func, extracting_llm
 from tests.unit.lightrag_registry_fixture import restore_lightrag_registries  # noqa: F401
+
+DUMMY_PINECONE_KEY = "dummy-pinecone-key-for-offline-tests"  # not a credential; never sent anywhere
+
+
+@pytest.fixture(autouse=True)
+def dummy_storage_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give LightRAG's fail-fast startup checks dummy settings, independent of any ``.env``.
+
+    ``lightrag.lightrag`` calls ``load_dotenv(".env")`` on import, so a developer's real
+    ``PINECONE_API_KEY`` and ``NEO4J_*`` silently satisfied the checks locally while credential-free
+    CI failed. The values set here are placeholders pointing at a non-resolvable host; the Pinecone
+    client opener is replaced by a function that fails the test, so construction can never reach
+    either service (the offline network guard blocks sockets too).
+    """
+    monkeypatch.setenv("PINECONE_API_KEY", DUMMY_PINECONE_KEY)
+    monkeypatch.setenv("NEO4J_URI", "bolt://neo4j.invalid:7687")
+    monkeypatch.setenv("NEO4J_USERNAME", "dummy-user")
+    monkeypatch.setenv("NEO4J_PASSWORD", "dummy-password-for-offline-tests")  # not a credential
+
+    def forbidden_client_opener(*args: object, **kwargs: object) -> NoReturn:
+        raise AssertionError("construction must not open a Pinecone client")
+
+    monkeypatch.setattr(
+        pv.PineconeVectorDBStorage, "client_opener", staticmethod(forbidden_client_opener)
+    )
 
 
 def test_build_sample_lightrag_uses_the_given_workspace_and_production_stores(
@@ -58,6 +87,28 @@ def test_build_sample_lightrag_allows_an_explicit_gleaning_override(tmp_path: Pa
         entity_extract_max_gleaning=1,
     )
     assert rag.entity_extract_max_gleaning == 1
+
+
+def test_build_sample_lightrag_still_refuses_to_start_without_a_pinecone_credential(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The dummy key above must not weaken production fail-fast startup validation."""
+    monkeypatch.delenv("PINECONE_API_KEY", raising=False)
+    pv.register_pinecone_adapter()
+    with pytest.raises(ValueError, match="PINECONE_API_KEY") as caught:
+        build_sample_lightrag(
+            workspace="task19sample",
+            working_dir=tmp_path,
+            embedding_func=embedding_func(),
+            llm_model_func=extracting_llm,
+            llm_model_name="fake-model|identity",
+        )
+    assert DUMMY_PINECONE_KEY not in str(caught.value)
+
+
+def test_sample_lightrag_tests_run_behind_the_offline_network_guard() -> None:
+    with pytest.raises(RuntimeError, match="network access is blocked"):
+        socket.create_connection(("pinecone.invalid", 443))
 
 
 def test_cache_identity_name_encodes_the_model_and_every_generation_setting() -> None:
