@@ -1,6 +1,9 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-10 (Task 18 — graph and KV integration: completed, commit `8663a13`
+Last verified: 2026-12-11 (Task 19 — small-sample LightRAG indexing of `CPS-SOP-211@v1`/`@v2`:
+implemented and verified, **uncommitted on `main`, awaiting commit approval**; cumulative paid
+spend $0.79547939 of the $1.00 cap. Previous: 2026-12-10, Task 18 — graph and KV integration:
+completed, commit `8663a13`
 (amended from `8759e47` to correct a test-count typo; tree unchanged), `--no-ff` merge `c21db11`
 on `main`; pushed `e0f76b1..c21db11`; CI run 48480380986 success, pages-build-deployment
 48480379491 success. Previous: Task 17 — Pinecone vector storage adapter, completed, commit
@@ -26,9 +29,10 @@ eligibility primitives (D71–D80), is merged and pushed (`7195b4c`). Task 15, t
 the real Pinecone vector adapter and the embedding-model evaluation (D87–D106), is merged and
 pushed. Task 18, native Neo4j graph storage for LightRAG, the Neo4j database guard, and
 code-only (no LLM) lineage and regulation links checked against the catalog (D107–D116), is
-merged and pushed (`c21db11`).
+merged and pushed (`c21db11`). Task 19 (D117–D124) indexed two document versions (26 chunks) into the
+production stores as a small sample; it is implemented and verified locally but not yet committed.
 No normalization, baseline lifecycle derivation, release application, rule table, authority
-rules, indexing, retrieval or answering exists yet; Task 11 (normalization and fingerprinting) awaits plan approval and is
+rules, bulk corpus indexing, retrieval or answering exists yet; Task 11 (normalization and fingerprinting) awaits plan approval and is
 required before any retrieval indexing.
 
 ## 2. Workspace
@@ -875,6 +879,99 @@ retrieval wiring, no bulk real-corpus indexing, no new infrastructure.
     tasks' claims separable). `app/knowledge_graph/lineage_store.py` has no offline *behavioral*
     test (only query construction against a fake driver); its correctness rests on the live run.
 
+### Task 19 — Small-sample LightRAG indexing (implemented and verified locally; uncommitted on `main`)
+
+Scope approved by the user: index exactly two real document versions, `CPS-SOP-211@v1` (12 chunks)
+and `CPS-SOP-211@v2` (14 chunks), through LightRAG with the production stores (JSON KV and
+doc-status, Neo4j graph, the custom Pinecone adapter), chat model `gpt-6.1-terra` (verified price
+$1.00 / $5.00 per million input / output tokens), embeddings `text-embedding-3-large` at 1024
+dimensions, chunk target 1500 characters with 150 overlap, `entity_extract_max_gleaning=0`, SDK
+retries disabled (`max_retries=0`). Cumulative paid cap: $1.00 (raised from $0.50 by the user).
+Decisions D117–D124. No full-corpus indexing, no model change, no Task 20.
+
+1. **New code (all untracked).** `app/ingestion/chunking.py` (structure-aware chunking and
+   `config_fingerprint`), `app/ingestion/sample_indexing.py` (plan, `decide_action`, `index_version`,
+   manifest), `app/retrieval/openai_models.py` (price tables, `RunBudget`, cumulative JSONL usage
+   ledger, budget-gated embedding and chat functions, availability probe),
+   `app/retrieval/lightrag_app.py` (`build_sample_lightrag`, `llm_cache_identity_name`),
+   `scripts/ingest.py` (`--dry-run` default, `--check-availability`, `--execute`), and tests
+   (`test_chunking`, `test_sample_indexing`, `test_ingest_cli`, `test_lightrag_app`,
+   `test_openai_models`, `test_openai_wrapper_lightrag_integration`,
+   `test_production_evaluation_boundary`, a live-marked `test_task19_workspace_live`, and a small
+   change to `tests/unit/lightrag_fakes.py`).
+2. **The first real run was not acceptable.** The original execution (workspace `task19sample`,
+   2026-12-10) reported both documents `processed`, but the chat wrapper had accepted incomplete
+   extraction responses (it did not reject `finish_reason == "length"`, and nothing required the
+   completion delimiter). The result was a near-empty graph (pre-reindex snapshot: Pinecone 26 chunk /
+   19 entity / 11 relationship vectors; Neo4j 19 nodes / 10 relationships; `v2` with no entities). The
+   user rejected it and approved five corrections: reject `length` even with non-empty text;
+   require `<|COMPLETE|>` on extraction calls only; an incomplete extraction can never yield
+   `processed` or a manifest entry (proved through the real LightRAG insert path with fakes);
+   extend `config_fingerprint` with the generation settings; account cached tokens separately and
+   conservatively.
+3. **Three paid pilots (two chunks each, no storage writes).** `reasoning_effort="low"` with 1500
+   output tokens failed: the model spent all 1500 on reasoning and produced no visible text
+   (`low` did not reduce reasoning). `reasoning_effort="none"` with 1500 truncated. `none` with 3000
+   passed: `v1` chunk 0 used 1717 output tokens (19 entities / 20 relations), `v2` chunk 0 used 2165
+   (23 / 26). One earlier pilot request timed out client-side with no response and no usage record;
+   it was reconciled into the ledger as an unsettled reservation of $0.009934 (never dropped).
+4. **A destructive controlled reindex failed and was not repeated.** Re-indexing `v1` in
+   `task19sample` with `none`/3000 truncated on one chunk (3000 of 3000 output tokens, 0 reasoning),
+   raised, and left the workspace in a failed state: `v1` `failed` with 12 stored text-chunk rows
+   and no vectors, entities or relations; `v2` untouched. That state is preserved as found, together
+   with `artifacts/task19/pre_reindex_snapshot_2026-12-10/`. The old incomplete `v1` data was not
+   restored. The truncated chunk is **position 1** (`chunk-7f4ef0c2…`); LightRAG's "Chunk 4 of 12"
+   log label is completion order, not position, and an early plan to flag position 3 was a
+   mislabel, caught before the final run.
+5. **Adaptive extraction (user-approved).** Base 3000 completion tokens, `reasoning_effort="none"`.
+   One budget-gated retry at 6000 tokens only when `finish_reason == "length"`; a chunk declared
+   known-large (`--known-large-chunk CPS-SOP-211@v1:1`) is sent directly at 6000; no further
+   escalation; a second failure raises and stops. The policy is part of `config_fingerprint`.
+6. **Isolated workspace and verified cache seeding.** The final run used a new workspace
+   `task19samplev2`; `task19sample` was neither wiped nor deleted from. Three extraction responses
+   from the earlier run (`v1` positions 0, 2, 3; cached before the truncation) were reused only
+   after verification: each key was reproduced exactly from its stored prompt and the old identity,
+   each prompt embeds the exact catalog chunk text, and the ledger shows `gpt-6.1-terra`,
+   `finish_reason=stop`, 0 reasoning tokens for those three calls. They were then migrated to the
+   corrected cache identity (D121). Only `task19samplev2`'s cache file was rewritten.
+7. **Interrupted execution and resume.** The execution was killed at a session boundary after `v1`
+   completed and while `v2` was in progress (`v2` left `processing` with LightRAG's custom-chunk
+   journal). A defect was found and fixed (D123): the resume branch used the generic pipeline, which
+   would not use our chunks. Four unsettled worst-case reservations ($0.017443 each) were recorded
+   for requests that may have been in flight. The continuation skipped `v1` (its `indexed_at`
+   unchanged) and completed `v2`.
+8. **Final results (`task19samplev2`).** Both documents `processed` (12 and 14 chunks). Every chat call of the final execution
+   and continuation ended `stop` (33 calls, 0 reasoning tokens), so no 6000-token fallback retry was
+   needed; the one output above 3000 (3064 tokens) is the known-large chunk sent directly at
+   6000. All 26 chunks have a stored extraction ending in `<|COMPLETE|>` (the 7 other cache entries are
+   description summaries). Storage: 26 chunk vectors; 275 entities and 395 relationships, identical
+   in Pinecone, Neo4j and the JSON KV rows (the reserved `__pp_barrier__` record excluded).
+   Entity provenance: 175 shared, 49 `v1`-only, 51 `v2`-only. Relationship provenance: 130
+   `v1`-only, 151 `v2`-only, 114 shared; no relationship cites a missing chunk or endpoint, every cited
+   chunk is attributed to both endpoint entities, and the KV `relation_chunks` mapping equals Neo4j
+   for all 395. 381 relationships have both endpoint names in the cited chunk's stored extraction; the
+   other 14 all involve the entity `CPS-SOP-211 - Provisional Credit` and match once punctuation is
+   ignored (read as a punctuation difference in the entity name; the exact characters were not
+   inspected). Stored chunk text equals the chunker output and is verbatim in the canonical text.
+9. **Retrieval and idempotency.** Two fresh-embedding queries, one aimed at each version, returned the
+   expected chunk within the top 5 (`v1` position 6 at rank 1; `v2` position 10 at rank 2), with
+   text verbatim in the matching version only. A real idempotent re-run of the identical command on
+   the completed documents left `manifest_v2.json` byte-identical and made no extraction or
+   embedding call.
+10. **Cost (from `artifacts/task19/usage.jsonl`, 241 records).** Cumulative **$0.79547939** of $1.00
+    (remaining $0.20452061): actual billed $0.71577339 plus five unsettled reservations of
+    $0.0797 counted at their estimates ($0.009934 + 4 × $0.017443).
+
+    | Phase | Records | Cost |
+    |:--|:--|:--|
+    | Earlier work: availability checks, the first run, pilots, the failed reindex | 0–96 | $0.41667139 (incl. the $0.009934 reservation) |
+    | Final execution, killed mid-`v2` | 97–160 | $0.14127487 |
+    | Four unsettled in-flight reservations | 161–164 | $0.06977200 |
+    | Continuation (probe, `v2` completion) | 165–237 | $0.16771851 |
+    | Idempotency re-run probe and two retrieval-query embeddings | 238–240 | $0.00004262 |
+11. **Not in this task:** retrieval orchestration, answering, normalization (Task 11), release
+    application, further documents, any change to the model or the chunking.
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -996,6 +1093,14 @@ retrieval wiring, no bulk real-corpus indexing, no new infrastructure.
 | D114 | Deleting a document-version narrows a shared entity's or relationship's provenance to its surviving versions; it never removes an entity/relationship/edge/cache entry a surviving version still needs, and the deleted version's own `doc_status`/`full_docs` rows are removed | Task 18 safeguard 6; verified for a shared entity, a shared relationship and the deleted version's status row |
 | D115 | `Neo4JStorage.drop()` removes a workspace's nodes/edges but not the indexes (one range, one full-text) it created for that label on `initialize()`; live-test cleanup looks these up by label via `SHOW INDEXES` (never by a guessed name) and drops them explicitly, then re-verifies none remain | Task 18 safeguard 8; found empirically (left behind by this task's own first test runs) |
 | D116 | Live-test cleanup must not depend on a particular object (a specific `rag` instance) surviving long enough to clean up after itself: a test with two sequential LightRAG instances ("restart") originally cleaned up only inside the second instance's `finally`, so a failure before the second instance was ever built left data behind. Fixed to one outer `try`/`finally`, keyed only on the test's own randomly generated label, that always runs a label-scoped `DETACH DELETE` plus the index drop — proven by deliberately injecting a failure before the second instance was built, confirming 0 nodes and 0 indexes remained, then reverting the injection (byte-for-byte, diffed) | User review point 3 (2026-12-09); found while addressing it, not present in the originally reported results |
+| D117 | The chat output-limit parameter is whatever the model actually accepts, found by a mandatory fresh availability probe at the start of every real run (`gpt-6.1-terra` requires `max_completion_tokens`, not `max_tokens`); the confirmed value is part of `config_fingerprint`; the probe is paid and is counted against the cumulative budget even when the run turns out to be a no-op | Task 19; observed: an idempotent re-run still costs about $0.00003 for the probe |
+| D118 | A chat response is rejected when `finish_reason == "length"` even if it has text, when its content is `None`, and (extraction calls only, detected by the delimiter in the system prompt) when `<|COMPLETE|>` is missing; spend is settled and recorded before raising; an incomplete extraction can never produce `processed` or a manifest entry | Task 19 correction; proved through the real LightRAG insert path with fakes |
+| D119 | Extraction uses `reasoning_effort="none"` (`low` did not reduce reasoning) with 3000 base completion tokens, one budget-gated 6000-token retry only on `length`, known-large chunks sent directly at 6000, no further escalation and `max_retries=0`; all of it is in `config_fingerprint` | Task 19 pilots 1–3 and the user-approved adaptive plan |
+| D120 | Budget is one cumulative ledger across runs and restarts: reserve before each call, settle after; an unsettled record counts its estimated cost; cached input tokens are recorded but never discount the cost; a request of unknown outcome (timeout, kill) is recorded as an unsettled reservation, never omitted | Task 19; the ledger is `artifacts/task19/usage.jsonl` |
+| D121 | LightRAG's cache identity must be set explicitly: `llm_model_name` is required by `build_sample_lightrag` and carries the real model plus the generation policy (`llm_cache_identity_name`: model, reasoning effort, output-token parameter, base and fallback limits), because the library's default (`gpt-4o-mini`) says nothing about the real call and its cache key excludes generation parameters; a changed policy therefore cannot reuse an entry produced under another, even in one workspace | Task 19; the three seeded entries were verified, then migrated by recomputing keys with LightRAG's own functions after the old keys were reproduced exactly |
+| D122 | A changed generation configuration is applied in a fresh workspace, never by deleting cache: `adelete_by_doc_id` always keeps `delete_llm_cache=False` (D112), and a config-only change is refused unless `--allow-reindex` is given | Task 19; D112 stays in force |
+| D123 | An interrupted custom-chunk document is resumed by repeating the same `ainsert_custom_chunks` call with the original chunks (LightRAG derives the operation id from the input), never by the generic enqueue pipeline | Task 19; found when a real run was killed mid-document |
+| D124 | A failed run's workspace and its diagnostic artifacts are preserved as found and are never silently restored or wiped; reserved Pinecone `__pp_barrier__` records are excluded from semantic counts | Task 19; `task19sample` and its snapshot are kept |
 
 ## 5. Verification results
 
@@ -1401,6 +1506,19 @@ integration tests.
 | Branches and worktree kept | `feat/graph-kv-integration` (local only), `feat/pinecone-vector-storage`, `feat/embedding-eval-infrastructure` and its worktree `C:\policypilot-embedding-eval` — all preserved, none deleted |
 | Not run | paid calls, Pinecone access, real-corpus indexing, the private delete-LSN diagnostic, Task 19 |
 
+### Task 19 (local verification on `main`, uncommitted)
+
+| Check | Result |
+|:--|:--|
+| `scripts.check` (final code, after the resume fix) | All 4 PASS: `ruff format --check .` (227 files already formatted), `ruff check .`, `mypy app scripts` (strict, 98 source files), `pytest -m "not live and not ocr"`: **1913 passed, 11 skipped, 22 deselected**, 1 (pre-existing, unrelated) warning, 615.03 s |
+| Focused suites after the last change | `test_sample_indexing`, `test_ingest_cli`, `test_openai_wrapper_lightrag_integration`: 39 passed |
+| Real execution | Workspace `task19samplev2`: `v1` 12 chunks and `v2` 14 chunks `processed`; every chat call `stop`, 0 reasoning tokens; 26 chunk vectors, 275 entities, 395 relationships equal across Pinecone, Neo4j and KV; entity and relationship provenance classified and consistent (item 8) |
+| Retrieval | 2 fresh-embedding queries, expected chunk in the top 5 for each version (item 9). The first attempt's marker matched several chunks and reported the wrong rank; it was rerun with the expected chunk fixed by position. Both runs are in the ledger ($0.00000481 each) |
+| Idempotency | Identical command re-run on the completed documents: manifest byte-identical, no extraction or embedding call; only the availability probe was billed |
+| Cumulative cost | $0.79547939 of $1.00 (actual billed $0.71577339 + $0.0797 unsettled reservations) |
+| Not run | commit, merge, push; the live test `test_task19_workspace_live.py` after the cache-identity change (it was updated for the new required argument but not re-run); any CI run for this work; full-corpus indexing; Task 20 |
+| Verification scripts | `artifacts/task19/{verify_v2,verify_relationships,retrieval_check,migrate_cache}.py` (ignored; kept as diagnostic artifacts) |
+
 ## 6. Pending work
 
 | Item | When |
@@ -1417,7 +1535,7 @@ integration tests.
 | `.claude/settings.json`, `.claude/hooks/check_command.py`, `.claude/rules/frontend.md` (`ingestion.md` supplied 2026-12-07; `evaluation.md` committed with `27e16dd`) | When supplied by the user |
 | Private Pinecone delete-LSN diagnostic (`tests/integration/test_pinecone_delete_lsn_diagnostic.py`): deferred and unapproved; its gate `POLICYPILOT_PINECONE_DELETE_LSN_DIAGNOSTIC` must be renamed (the strict settings loader rejects unknown `POLICYPILOT_*` names) before it can run | Only if the delete-LSN design question is reopened |
 | `RETIRED_BY`/`CHANGES_RULE` lineage edges (need release events) | Releases — needs a plan and approval |
-| Bulk real-corpus indexing into LightRAG with the production stores (Neo4j graph, Pinecone vectors); the future ingestion implementation must use `ainsert_custom_chunks` for document-version identities (D111) and keep `delete_llm_cache=False` unless no surviving version shares the deleted version's exact text (D112) | Indexing — needs a plan and approval; depends on Task 11 |
+| Bulk real-corpus indexing into LightRAG with the production stores (Neo4j graph, Pinecone vectors); the future ingestion implementation must use `ainsert_custom_chunks` for document-version identities (D111) and keep `delete_llm_cache=False` unless no surviving version shares the deleted version's exact text (D112) | Indexing — needs a plan and approval; depends on Task 11. A two-version sample exists (Task 19); a changed generation configuration needs a fresh workspace (D122) |
 
 ## 7. Unresolved issues and risks
 
@@ -1561,6 +1679,30 @@ integration tests.
     `recognized_only` OCR text correctly contributes zero regulation links (verified for all 7
     OCR-sourced versions) but this was checked only for the regulation extractor, not re-derived
     independently of it.
+47. **Task 19, cache durability.** LightRAG persists its extraction cache in batches, not per call. A hard
+    kill therefore lost three finished, already-billed `v2` extractions (re-billed on resume, about
+    $0.03). "Preserve checkpoints" holds against a clean failure, not a hard kill.
+48. **Task 19, unsettled reservations.** Five reservations ($0.0797) are counted at their estimated
+    cost although some or all of those requests may never have been billed; the true spend is between
+    $0.7158 and $0.7955. The ledger deliberately errs high.
+49. **Task 19, old failed workspace.** `task19sample` is preserved in a failed state (`v1` `failed`, 12
+    stored text-chunk rows; checked after the failed reindex: no Pinecone chunk, entity or
+    relationship vectors beyond the reserved barrier records, and no Neo4j nodes). It must never be
+    queried, restored or reused; it has not been re-checked since.
+50. **Task 19, mandatory availability probe.** Every real run pays for a fresh probe (about $0.00003)
+    even when it turns out to be an idempotent no-op (D117).
+51. **Task 19, thin retrieval evidence.** Two semantic queries (one per version) were run, plus the
+    structural checks; this is a smoke test, not a retrieval evaluation. One Pinecone observation is
+    unexplained: the reserved barrier record appeared in a query of the relationships namespace but
+    not in the chunks or entities namespaces; counts were unaffected.
+52. **Task 19, smaller disclosures.** The pilot prompt differed from the production prompt by two
+    whitespace newlines, so the pilots were not byte-identical rehearsals; the three seeded cache
+    entries were nonetheless verified against the production prompt text. The "14 unconfirmed"
+    relationship endpoints are explained by punctuation, not inspected character by character.
+    The live test was not re-run after D121. The work sits uncommitted on `main` although `CLAUDE.md`
+    §6 calls for a feature branch; a branch must be created before commit. The harness's
+    "[exited with code 0]" labels do not reflect Python's exit code, so every state claim above was
+    checked directly.
 
 ## 8. Missing implementation components
 
@@ -1572,7 +1714,7 @@ integration tests.
 | Normalization/fingerprinting (required before retrieval indexing; the version catalog exists, D62–D70) | `app/ingestion/` | Parsing/catalog |
 | Baseline lifecycle derivation and persisted eligibility (pure eligibility rules exist, D71–D80) | `app/lifecycle/`, `app/storage/` | Parsing/catalog |
 | Pinecone LightRAG adapter (implemented; verified offline and by seven live smoke tests, Task 17; merged and pushed, CI success); native Neo4j graph storage for LightRAG, with a database guard and workspace isolation (implemented and verified offline and against the live container, Task 18; merged and pushed, CI success) | `app/storage/` | Storage compatibility |
-| Indexing and retrieval; `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
+| Indexing and retrieval; Task 19 added a two-version sample indexing path (`app/ingestion/chunking.py`, `app/ingestion/sample_indexing.py`, `app/retrieval/`, `scripts/ingest.py`; not yet committed, no bulk indexing, no retrieval orchestration); `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
 | Deadline, SQL and regulation tools | `app/tools/` | Tools |
 | Agent, answer generation, citation validation | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
 | Change feed processor | `app/lifecycle/`, `scripts/apply_changes.py` | Releases |
