@@ -9,10 +9,11 @@ from pathlib import Path
 from typing import NoReturn
 
 import pytest
+from lightrag.utils import Tokenizer
 
 from app.retrieval.lightrag_app import build_sample_lightrag
 from app.storage import pinecone_vector as pv
-from tests.unit.lightrag_fakes import embedding_func, extracting_llm
+from tests.unit.lightrag_fakes import StubTokenizer, embedding_func, extracting_llm
 from tests.unit.lightrag_registry_fixture import restore_lightrag_registries  # noqa: F401
 
 DUMMY_PINECONE_KEY = "dummy-pinecone-key-for-offline-tests"  # not a credential; never sent anywhere
@@ -27,6 +28,11 @@ def dummy_storage_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     CI failed. The values set here are placeholders pointing at a non-resolvable host; the Pinecone
     client opener is replaced by a function that fails the test, so construction can never reach
     either service (the offline network guard blocks sockets too).
+
+    ``build_sample_lightrag`` passes no tokenizer, so LightRAG would build its default
+    ``TiktokenTokenizer``, which downloads its vocabulary on a cold cache (as in CI; a developer's
+    populated cache hid it). Only that construction is replaced here, by the offline stub the
+    other LightRAG tests use; production still gets the real tokenizer.
     """
     monkeypatch.setenv("PINECONE_API_KEY", DUMMY_PINECONE_KEY)
     monkeypatch.setenv("NEO4J_URI", "bolt://neo4j.invalid:7687")
@@ -39,6 +45,11 @@ def dummy_storage_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         pv.PineconeVectorDBStorage, "client_opener", staticmethod(forbidden_client_opener)
     )
+
+    def offline_tokenizer(*args: object, **kwargs: object) -> Tokenizer:
+        return Tokenizer(model_name="stub", tokenizer=StubTokenizer())
+
+    monkeypatch.setattr("lightrag.lightrag.TiktokenTokenizer", offline_tokenizer)
 
 
 def test_build_sample_lightrag_uses_the_given_workspace_and_production_stores(
