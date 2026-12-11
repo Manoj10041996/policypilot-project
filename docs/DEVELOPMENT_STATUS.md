@@ -1,9 +1,9 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-11 (Task 20 — corpus-level ingestion orchestration, offline: **offline orchestration
-implemented and verified on branch `feat/initial-ingestion-orchestration` (committed there, not merged);
-full-corpus execution remains disabled pending Task 11, compatibility verification and budget approval**;
-Task 19 — small-sample LightRAG indexing of `CPS-SOP-211@v1`/`@v2`:
+Last verified: 2026-12-11 (Task 20 — corpus-level ingestion orchestration, offline: **completed**; commit
+`ca558c0` on `feat/initial-ingestion-orchestration`, `--no-ff` merge `ee080da`, pushed; CI run
+48760977352 success on `ee080da`. Full-corpus execution remains disabled pending Task 11, compatibility
+verification and budget approval. Previous: Task 19 — small-sample LightRAG indexing of `CPS-SOP-211@v1`/`@v2`:
 **completed**; commit `1d51ecf`, `--no-ff` merge `d93c45e`, then two test-isolation corrections
 (`d72fae5` merged as `9cde090`; `be1dc43` merged as `df364d8`) after CI failed twice on pushed
 commits; CI run 48753214305 success on `df364d8`; cumulative paid spend $0.79547939 of the $1.00
@@ -977,7 +977,7 @@ Decisions D117–D124. No full-corpus indexing, no model change, no Task 20.
 11. **Not in this task:** retrieval orchestration, answering, normalization (Task 11), release
     application, further documents, any change to the model or the chunking.
 
-### Task 20 — Initial ingestion orchestration, offline (implemented on `feat/initial-ingestion-orchestration`; verified; committed there, not merged)
+### Task 20 — Initial ingestion orchestration, offline (completed; commit `ca558c0` on `feat/initial-ingestion-orchestration`, `--no-ff` merge `ee080da`; pushed, CI run 48760977352 success)
 
 Scope approved by the user (decisions 1–3 and corrections): offline orchestration only; Task 11
 stays mandatory before full-corpus retrieval indexing; no paid call, no full-corpus indexing, no
@@ -1615,7 +1615,29 @@ commit is needed to cite its own CI result.
 | Red/green | Each new test group was run before its code and failed on the missing feature (import errors, 13 failing CLI tests); a deliberate mutation (provisional treated as confirmed) was caught by `test_classify_version_…` and reverted |
 | Credential-free, cold-cache clean room | A copy of the working tree without `.env`, credentials, corpus or artifacts, its own locked environment (`uv sync --locked --offline`), empty `TIKTOKEN_CACHE_DIR` and `DATA_GYM_CACHE_DIR`: `scripts.check` all 4 PASS, **1902 passed, 74 skipped, 22 deselected**, 67 s; both cache directories were still empty afterwards. A first attempt that reused the original `.venv` failed only `test_app_imports_outside_project_root` (the editable install pointed at the original root; a method artefact, not a product failure) |
 | Local full run (corpus present, real `.env`) | `scripts.check` all 4 PASS: `ruff format --check`, `ruff check`, `mypy app scripts` (strict), `pytest -m "not live and not ocr"`: **1965 passed, 11 skipped, 22 deselected**, 576 s |
-| Not run | Linux container run (Docker image `ghcr.io/astral-sh/uv:0.11.4-python3.13-trixie`); any live, paid or Docker test; CI for this work; merge, push |
+| Not run (at that time) | Linux container run (Docker image `ghcr.io/astral-sh/uv:0.11.4-python3.13-trixie`); any live, paid or Docker test; CI; merge, push (all but the first two are recorded in the next section) |
+
+### Task 20 post-merge verification and CI (2026-12-11)
+
+`feat/initial-ingestion-orchestration` (`ca558c0`, tree `054efd13`) was merged with `--no-ff` into
+`main` as `ee080da` (parents `0d7158f` and `ca558c0`; tree equal to the branch tree). The branch is kept.
+
+| Step | Result |
+|:--|:--|
+| Baseline before the merge | `main` at `0d7158f`, clean, equal to `origin/main` after a fetch (0 ahead, 0 behind); the branch forked directly from it |
+| Lock and sync | `uv lock --check` exit 0 (102 packages resolved); `uv sync --locked` exit 0 (101 packages checked); working tree clean afterwards |
+| Static checks on the merge diff | `git diff --check` clean; no secret patterns; no forbidden path (`p1-policypilot/`, `artifacts/`, `.env`, `.claude/`, `.venv/`); all files LF; D1–D128 each present exactly once; `CLAUDE.md` unchanged |
+| Post-merge offline checks, credential-free and cold-cache | A copy of `main` without `.env`, credentials, corpus or artifacts, its own locked environment (`uv sync --locked --offline`), empty `TIKTOKEN_CACHE_DIR` and `DATA_GYM_CACHE_DIR`: `scripts.check` all 4 PASS, **1902 passed, 74 skipped, 22 deselected**, 70.5 s; both caches stayed empty. The full corpus parser validation was not repeated (no parser, corpus or catalog input changed since the Task 20 `--validate` run) |
+| Push | `origin/main` re-fetched unchanged at `0d7158f`; `git push origin main` without force: `0d7158f..ee080da` |
+| CI run 48760977352 on `ee080da` | **Success.** Offline quality checks job: format, lint, types and tests PASS; **1912 passed, 64 skipped, 22 deselected**, 41 s on Linux. It reconciles with the clean room: the 10 Windows-only skips run on Linux (74 − 10 = 64), and the one extra skip against Task 19's 63 is the real-corpus readiness test, which needs the reference clone CI cannot see. `pages-build-deployment` run 48760975748 also succeeded |
+| Preserved | Every branch, the Task 19 manifests (`manifest.json`, `manifest_v2.json`), the usage ledger, both LightRAG workspaces (`task19sample`, `task19samplev2`) and the diagnostic artifacts were only read; the generated readiness and dry-run reports stay under the ignored `artifacts/ingest/` |
+| Not run | Any paid call, availability probe or live indexing; the Linux container run of the Task 20 tests beyond CI's own run; Task 21 |
+
+**Task 20 offline orchestration is completed.** Full-corpus execution stays disabled: `--all --execute`
+is refused by `NORMALIZATION_READY = False` (D128) until Task 11 is done, compatibility is verified
+and a separate budget approval above the $1.00 cap is given. The documentation commit that records
+this is itself not recorded here, so no further documentation commit is needed to cite its own CI
+result.
 
 ## 6. Pending work
 
@@ -1841,7 +1863,7 @@ commit is needed to cite its own CI result.
 | Normalization/fingerprinting (required before retrieval indexing; the version catalog exists, D62–D70) | `app/ingestion/` | Parsing/catalog |
 | Baseline lifecycle derivation and persisted eligibility (pure eligibility rules exist, D71–D80) | `app/lifecycle/`, `app/storage/` | Parsing/catalog |
 | Pinecone LightRAG adapter (implemented; verified offline and by seven live smoke tests, Task 17; merged and pushed, CI success); native Neo4j graph storage for LightRAG, with a database guard and workspace isolation (implemented and verified offline and against the live container, Task 18; merged and pushed, CI success) | `app/storage/` | Storage compatibility |
-| Indexing and retrieval; Task 19 added a two-version sample indexing path (`app/ingestion/chunking.py`, `app/ingestion/sample_indexing.py`, `app/retrieval/`, `scripts/ingest.py`; merged and pushed, CI success; no bulk indexing, no retrieval orchestration); Task 20 added offline corpus readiness (`--validate`), `--all --dry-run` planning and recoverable, failure-isolating execution of named versions (implemented on its feature branch; full-corpus execution disabled pending Task 11, compatibility verification and budget approval); `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
+| Indexing and retrieval; Task 19 added a two-version sample indexing path (`app/ingestion/chunking.py`, `app/ingestion/sample_indexing.py`, `app/retrieval/`, `scripts/ingest.py`; merged and pushed, CI success; no bulk indexing, no retrieval orchestration); Task 20 added offline corpus readiness (`--validate`), `--all --dry-run` planning and recoverable, failure-isolating execution of named versions (merged and pushed, CI success; full-corpus execution disabled pending Task 11, compatibility verification and budget approval); `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
 | Deadline, SQL and regulation tools | `app/tools/` | Tools |
 | Agent, answer generation, citation validation | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
 | Change feed processor | `app/lifecycle/`, `scripts/apply_changes.py` | Releases |
