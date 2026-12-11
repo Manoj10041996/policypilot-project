@@ -474,3 +474,350 @@ def test_resume_repeats_the_same_custom_chunk_insert_never_the_generic_pipeline(
     entry = run_async(index_version(FakeRag(), plan, manifest, tmp_path / "m.json"))
     assert events == [("insert", plan.canonical_text, [c.text for c in plan.chunks], "R@v1")]
     assert entry.status == "processed" and manifest["R@v1"] == entry
+
+
+# --- Task 20: atomic manifest, recoverable journal, failure-isolating run loop -----------------
+
+import json  # noqa: E402
+import os  # noqa: E402
+
+from app.ingestion.sample_indexing import (  # noqa: E402
+    JournalCorruptError,
+    JournalEvent,
+    append_journal,
+    index_versions,
+    read_journal,
+)
+from app.retrieval.openai_models import (  # noqa: E402
+    BudgetExceededError,
+    IncompleteChatResponseError,
+)
+from app.storage.pinecone_vector import PineconeFlushError  # noqa: E402
+from tests.unit.lightrag_fakes import extracting_llm  # noqa: E402
+
+
+def test_decide_action_failed_row_needs_retry_approval_before_it_is_reprocessed() -> None:
+    plan = plan_for("text")
+    assert decide_action(plan, None, doc_status="failed") is Action.NEEDS_ATTENTION
+    assert decide_action(plan, None, doc_status="failed", retry_failed=True) is Action.REPROCESS
+    # retry approval never reaches a row the manifest says succeeded, or one still in flight
+    entry = entry_for(plan, "processed")
+    assert decide_action(plan, entry, "failed", retry_failed=True) is Action.NEEDS_ATTENTION
+    assert decide_action(plan, None, "processing", retry_failed=True) is Action.RESUME
+
+
+def test_save_manifest_is_atomic_a_failed_replace_keeps_the_previous_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "manifest.json"
+    first = plan_for("one", "A@v1")
+    save_manifest(path, {"A@v1": entry_for(first, "processed")})
+    before = path.read_bytes()
+
+    def explode(src: object, dst: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", explode)
+    second = plan_for("two", "B@v1")
+    with pytest.raises(OSError, match="disk full"):
+        save_manifest(path, {"B@v1": entry_for(second, "processed")})
+    assert path.read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir()] == ["manifest.json"]  # no temp file left
+
+
+def test_journal_round_trips_in_order_and_a_missing_journal_is_empty(tmp_path: Path) -> None:
+    path = tmp_path / "journal.jsonl"
+    assert read_journal(path) == []
+    events = [
+        JournalEvent(run_id="r1", version_key="A@v1", event="started", at="t1", detail={}),
+        JournalEvent(
+            run_id="r1", version_key="A@v1", event="failed", at="t2", detail={"error": "boom"}
+        ),
+    ]
+    for event in events:
+        append_journal(path, event)
+    assert read_journal(path) == events
+
+
+def test_journal_ignores_a_torn_final_line_but_rejects_corruption_before_it(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "journal.jsonl"
+    good = JournalEvent(run_id="r", version_key="A@v1", event="started", at="t", detail={})
+    append_journal(path, good)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write('{"run_id": "r", "version_key": "A@v1", "ev')  # a write cut off mid-line
+    assert read_journal(path) == [good]  # the interrupted final write is not an event
+
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write("\n")
+    append_journal(path, good)  # a complete line now follows the damaged one
+    with pytest.raises(JournalCorruptError):
+        read_journal(path)
+
+
+def _paths(tmp_path: Path) -> dict[str, Any]:
+    return {
+        "manifest_path": tmp_path / "manifest.json",
+        "journal_path": tmp_path / "journal.jsonl",
+        "report_path": tmp_path / "report.json",
+    }
+
+
+class _CountingLlm:
+    """The marker-based extraction fake, counting calls, failing on chosen markers."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.fail_on: dict[str, Exception] = {}
+
+    async def __call__(self, prompt: str, system_prompt: str | None = None, **kw: Any) -> str:
+        self.calls += 1
+        for marker, error in self.fail_on.items():
+            if marker in prompt:
+                raise error
+        return await extracting_llm(prompt, system_prompt, **kw)
+
+
+def _two_plans() -> list[IndexPlan]:
+    return [
+        build_test_plan(document(para("Alpha text. ENT_Alpha REL_Alpha_Alpha.")), "A@v1"),
+        build_test_plan(document(para("Beta text. ENT_Beta REL_Beta_Beta.")), "B@v1"),
+    ]
+
+
+def test_index_versions_rerun_is_a_byte_identical_no_op_with_no_model_calls(
+    tmp_path: Path,
+) -> None:
+    """Sample-rerun idempotency, offline: the second run skips both versions, rewrites nothing
+    in the manifest and makes zero extraction calls."""
+    llm = _CountingLlm()
+
+    async def scenario() -> None:
+        rag = build_rag(tmp_path / "rag", "t20", llm=llm)
+        await rag.initialize_storages()
+        paths = _paths(tmp_path)
+        first = await index_versions(
+            rag, _two_plans(), load_manifest(paths["manifest_path"]), run_id="r1", **paths
+        )
+        assert [o.status for o in first.outcomes] == ["processed", "processed"]
+        manifest_bytes = paths["manifest_path"].read_bytes()
+        calls_after_first = llm.calls
+        assert calls_after_first > 0
+
+        second = await index_versions(
+            rag, _two_plans(), load_manifest(paths["manifest_path"]), run_id="r2", **paths
+        )
+        assert [o.status for o in second.outcomes] == ["skipped", "skipped"]
+        assert paths["manifest_path"].read_bytes() == manifest_bytes
+        assert llm.calls == calls_after_first
+        assert second.aborted is None and not second.has_failures
+        await rag.finalize_storages()
+
+    run_async(scenario())
+
+
+def test_a_document_specific_failure_is_recorded_and_the_next_version_still_runs(
+    tmp_path: Path,
+) -> None:
+    llm = _CountingLlm()
+    llm.fail_on["Alpha"] = IncompleteChatResponseError("truncated")
+
+    async def scenario() -> None:
+        rag = build_rag(tmp_path / "rag", "t20", llm=llm)
+        await rag.initialize_storages()
+        paths = _paths(tmp_path)
+        result = await index_versions(rag, _two_plans(), {}, run_id="r1", **paths)
+
+        assert [(o.version_key, o.status) for o in result.outcomes] == [
+            ("A@v1", "failed"),
+            ("B@v1", "processed"),
+        ]
+        assert result.has_failures and result.aborted is None
+        failed = result.outcomes[0]
+        assert failed.error_class and failed.doc_status == "failed"
+        assert set(load_manifest(paths["manifest_path"])) == {"B@v1"}  # only the success
+        events = [(e.version_key, e.event) for e in read_journal(paths["journal_path"])]
+        assert events == [
+            ("A@v1", "started"),
+            ("A@v1", "failed"),
+            ("B@v1", "started"),
+            ("B@v1", "processed"),
+        ]
+        report = json.loads(paths["report_path"].read_text(encoding="utf-8"))
+        assert report["counts"] == {"failed": 1, "processed": 1}
+        await rag.finalize_storages()
+
+    run_async(scenario())
+
+
+def test_a_failed_version_is_not_retried_without_explicit_approval(tmp_path: Path) -> None:
+    llm = _CountingLlm()
+    llm.fail_on["Alpha"] = IncompleteChatResponseError("truncated")
+
+    async def scenario() -> None:
+        rag = build_rag(tmp_path / "rag", "t20", llm=llm)
+        await rag.initialize_storages()
+        paths = _paths(tmp_path)
+        await index_versions(rag, _two_plans(), {}, run_id="r1", **paths)
+
+        llm.fail_on.clear()  # the cause is gone, but no retry was approved
+        calls_before = llm.calls
+        manifest = load_manifest(paths["manifest_path"])
+        rerun = await index_versions(rag, _two_plans(), manifest, run_id="r2", **paths)
+        assert [(o.version_key, o.status) for o in rerun.outcomes] == [
+            ("A@v1", "failed_not_retried"),
+            ("B@v1", "skipped"),
+        ]
+        assert llm.calls == calls_before  # no paid call for either
+        assert rerun.has_failures
+
+        approved = await index_versions(
+            rag, _two_plans(), manifest, run_id="r3", retry_failed=True, **paths
+        )
+        assert [(o.version_key, o.status) for o in approved.outcomes] == [
+            ("A@v1", "processed"),
+            ("B@v1", "skipped"),
+        ]
+        assert not approved.has_failures
+        assert set(load_manifest(paths["manifest_path"])) == {"A@v1", "B@v1"}
+        await rag.finalize_storages()
+
+    run_async(scenario())
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (BudgetExceededError("cap reached"), "budget"),
+        (PineconeFlushError("flush failed"), "storage"),
+        (RuntimeError("something unexpected"), "unexpected"),
+    ],
+)
+def test_budget_storage_and_unknown_errors_stop_the_run_immediately(
+    tmp_path: Path, error: Exception, reason: str
+) -> None:
+    llm = _CountingLlm()
+    llm.fail_on["Alpha"] = error
+
+    async def scenario() -> None:
+        rag = build_rag(tmp_path / "rag", "t20", llm=llm)
+        await rag.initialize_storages()
+        paths = _paths(tmp_path)
+        result = await index_versions(rag, _two_plans(), {}, run_id="r1", **paths)
+
+        assert result.aborted is not None and result.aborted.reason == reason
+        assert result.aborted.version_key == "A@v1"
+        assert [(o.version_key, o.status) for o in result.outcomes] == [
+            ("A@v1", "failed"),
+            ("B@v1", "not_attempted"),
+        ]
+        assert result.has_failures
+        assert "B@v1" not in {e.version_key for e in read_journal(paths["journal_path"])}
+        assert read_journal(paths["journal_path"])[-1].event == "aborted"
+        await rag.finalize_storages()
+
+    run_async(scenario())
+
+
+def test_an_unknown_write_state_after_an_error_stops_the_run(tmp_path: Path) -> None:
+    """A failure whose document row cannot be proven settled (still 'processing') is never
+    treated as a recorded, isolated failure."""
+
+    class _StuckRag:
+        def __init__(self, inner: Any) -> None:
+            self.inner = inner
+            self.doc_status = _StuckStatus()
+
+        async def ainsert_custom_chunks(self, *args: Any, **kwargs: Any) -> None:
+            raise IncompleteChatResponseError("truncated")
+
+    class _StuckStatus:
+        async def get_by_id(self, key: str) -> dict[str, Any] | None:
+            return {"status": "processing"} if key == "A@v1" else None
+
+    async def scenario() -> None:
+        paths = _paths(tmp_path)
+        result = await index_versions(_StuckRag(None), _two_plans(), {}, run_id="r1", **paths)
+        assert result.aborted is not None and result.aborted.reason == "unknown_write_state"
+        assert [o.status for o in result.outcomes] == ["failed", "not_attempted"]
+
+    run_async(scenario())
+
+
+def test_an_interrupted_version_is_resumed_and_reported_as_resumed(tmp_path: Path) -> None:
+    llm = _CountingLlm()
+
+    async def scenario() -> None:
+        rag = build_rag(tmp_path / "rag", "t20", llm=llm)
+        await rag.initialize_storages()
+        paths = _paths(tmp_path)
+        # an earlier run died after journaling "started" for A@v1 (no terminal event)
+        append_journal(
+            paths["journal_path"],
+            JournalEvent(run_id="r0", version_key="A@v1", event="started", at="t", detail={}),
+        )
+        result = await index_versions(rag, _two_plans(), {}, run_id="r1", **paths)
+        assert [(o.version_key, o.status, o.resumed) for o in result.outcomes] == [
+            ("A@v1", "processed", True),
+            ("B@v1", "processed", False),
+        ]
+        await rag.finalize_storages()
+
+    run_async(scenario())
+
+
+# --- Task 20: the plan hash binds the whole approved configuration -----------------------------
+
+from app.ingestion.sample_indexing import compute_plan_hash  # noqa: E402
+
+_PLAN_INPUTS: dict[str, Any] = {
+    "selection": {"A@v1": "a" * 64, "B@v1": "b" * 64},
+    "chunk_config": ChunkConfig(target_chars=1500, overlap_chars=150),
+    "embedding_model": "text-embedding-3-large",
+    "embedding_dim": 1024,
+    "chat_model": "gpt-6.1-terra",
+    "max_output_tokens": 3000,
+    "reasoning_effort": "none",
+    "output_token_param": None,
+    "fallback_max_output_tokens": 6000,
+    "known_large_chunks": (("A@v1", 1),),
+    "max_retries": 0,
+    "readiness_digest": "r" * 64,
+    "catalog_input_digest": "i" * 64,
+    "catalog_plan_digest": "p" * 64,
+    "workspace": "policypilot",
+}
+
+
+def test_plan_hash_is_stable_and_ignores_selection_order() -> None:
+    reordered = {**_PLAN_INPUTS, "selection": dict(reversed(_PLAN_INPUTS["selection"].items()))}
+    assert compute_plan_hash(**_PLAN_INPUTS) == compute_plan_hash(**reordered)
+    assert len(compute_plan_hash(**_PLAN_INPUTS)) == 64
+
+
+@pytest.mark.parametrize(
+    ("field", "changed"),
+    [
+        ("selection", {"A@v1": "a" * 64}),  # a version removed
+        ("selection", {"A@v1": "a" * 64, "B@v1": "c" * 64}),  # a version's content changed
+        ("chunk_config", ChunkConfig(target_chars=1000, overlap_chars=150)),
+        ("embedding_model", "text-embedding-3-small"),
+        ("embedding_dim", 512),
+        ("chat_model", "other-model"),
+        ("max_output_tokens", 1500),
+        ("reasoning_effort", "low"),
+        ("output_token_param", "max_completion_tokens"),
+        ("fallback_max_output_tokens", None),  # the adaptive fallback policy
+        ("known_large_chunks", ()),
+        ("max_retries", 2),
+        ("readiness_digest", "x" * 64),  # the parser preflight result
+        ("catalog_input_digest", "x" * 64),  # the catalog baseline
+        ("catalog_plan_digest", "x" * 64),
+        ("workspace", "task19samplev2"),
+    ],
+)
+def test_changing_any_approved_element_changes_the_plan_hash(field: str, changed: Any) -> None:
+    assert compute_plan_hash(**{**_PLAN_INPUTS, field: changed}) != compute_plan_hash(
+        **_PLAN_INPUTS
+    )

@@ -9,7 +9,7 @@ settings, request/answer contracts, a health endpoint and a corpus inventory com
 scanned PDFs runs in a pinned Docker image and is a **restricted capability**: its accuracy
 targets failed, so OCR text only helps locate evidence and is never quoted or trusted on its own
 (decision D57). Indexing, question answering, change releases and evaluation are not implemented
-yet, so there is no ingest or ask command. Progress, decisions and
+yet (a two-version sample was indexed in Task 19; full-corpus indexing is blocked), so there is no ask command. Progress, decisions and
 open issues: [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md).
 Architecture: [`docs/policy-pilot-final.drawio.html`](docs/policy-pilot-final.drawio.html).
 
@@ -134,6 +134,28 @@ repeated build of the same baseline changes nothing, and a different baseline is
 codes: 0 recorded or unchanged, 2 unusable input/configuration/catalog, 3 different baseline
 already recorded. At reference commit `799585d`, with the local OCR transcripts, the build takes
 about 90 s and the catalog is about 36 MB.
+
+## Corpus ingestion readiness (offline, read-only)
+
+```powershell
+uv run --locked python -m scripts.ingest --validate    # about 65 s; writes artifacts/ingest/readiness.json
+uv run --locked python -m scripts.ingest --all --dry-run --max-output-tokens 3000 `
+  --reasoning-effort none --fallback-max-output-tokens 6000 --max-retries 0
+```
+
+`--validate` re-parses the whole reference corpus with the production parsers and reconciles it
+with the catalog baseline twice, independently: the 364 physical files (parsed, OCR-only, failed,
+unsupported, empty; hash and text compared with the catalog; unversioned files; duplicates) and
+the 338 logical document versions (confirmed, provisional, collision, no text, no quotable
+text; chunks checked to be verbatim). It exits 0 only when every file and version reconciles and
+every parser is clean (1 otherwise, with the report kept). `--all --dry-run` needs that report,
+selects the confirmed, indexable versions (provisional identities only with
+`--include-provisional`) and prints chunk counts, the adaptive worst-case cost, an empirical
+cost reference from the Task 19 ledger, and a plan hash. Neither command makes a network or model
+call. Full-corpus `--all --execute` is refused: it needs Task 11 and a separate budget approval.
+Indexing named versions (`--keys ... --execute`) is the Task 19 path; it now journals each
+version, isolates document-specific failures and never retries a failed version without
+`--retry-failed`.
 
 ## OCR of the scanned PDFs (restricted capability)
 

@@ -1,7 +1,20 @@
-"""Index one or more approved document versions into the production stores (Task 19).
+"""Index approved document versions into the production stores (Task 19) and validate the corpus
+for ingestion (Task 20).
 
 Usage:
+    uv run python -m scripts.ingest --validate                 (offline; no credential)
+    uv run python -m scripts.ingest --all --dry-run            (offline; needs --validate first)
     uv run python -m scripts.ingest --keys DOC@vN [DOC@vN ...] [options]
+
+``--validate`` re-parses the whole reference corpus with the production parsers, reconciles the
+physical files (364) and the logical document versions (338) independently against the catalog
+baseline, reports unsupported, failed, empty, OCR-only and parsed files separately, and writes the
+readiness report ``--all`` depends on. ``--all --dry-run`` selects every confirmed, indexable
+version (provisional identities only with ``--include-provisional``) and prints the chunk counts,
+the adaptive worst-case cost, an empirical reference from the Task 19 ledger and a plan hash that
+binds the selection, the full extraction configuration, the parser preflight, the catalog baseline
+and the workspace. ``--all --execute`` is refused: full-corpus indexing needs Task 11
+(normalization and fingerprinting) and a separate compatibility and budget approval.
 
 ``--dry-run`` (the default) reads the real catalog (read-only) and reports chunk counts and a
 cost estimate; it makes no network call and needs no credential. ``--check-availability`` makes
@@ -15,7 +28,9 @@ it), a configured ``POLICYPILOT_MAX_RUN_COST_USD``, and a verified price for the
 Full-corpus indexing is out of scope: every key must be named explicitly; there is no "index
 everything" default.
 
-Exit codes: 0 success; 2 unusable input, configuration or a refused command.
+Exit codes: 0 success; 1 an execute run finished with failed or unattempted versions, or
+``--validate`` found a problem (report written); 2 unusable input, configuration, a refused
+command or a budget stop; 3 an execute run stopped on a storage error or an unknown write state.
 """
 
 import argparse
@@ -24,6 +39,7 @@ import contextlib
 import json
 import os
 import sys
+import uuid
 from collections.abc import Sequence
 from dataclasses import asdict
 from decimal import Decimal
@@ -31,13 +47,22 @@ from pathlib import Path
 from typing import Any, Final
 
 from app.core.config import ConfigurationError, Settings, load_settings
+from app.ingestion.catalog_build import (
+    VersionClass,
+    catalog_baseline_digests,
+    corpus_readiness,
+    select_versions,
+)
 from app.ingestion.chunking import ChunkConfig
+from app.ingestion.inventory import InventoryInputError
 from app.ingestion.sample_indexing import (
     IndexPlan,
-    ManifestEntry,
+    IndexRunResult,
     build_plan,
-    index_version,
+    compute_plan_hash,
+    index_versions,
     load_manifest,
+    write_text_atomically,
 )
 from app.retrieval.lightrag_app import build_sample_lightrag, llm_cache_identity_name
 from app.retrieval.openai_models import (
@@ -57,8 +82,12 @@ from app.retrieval.openai_models import (
     make_chat_func,
     make_embedding_func,
 )
-from app.storage.catalog import VersionCatalog
+from app.storage.catalog import CatalogError, VersionCatalog
 
+# Task 11 (normalization and fingerprinting) is mandatory before full-corpus retrieval indexing
+# (CLAUDE.md section 9). Whoever completes Task 11 flips this; nothing else enables ``--all
+# --execute``, which additionally needs an approved plan hash and its own wiring.
+NORMALIZATION_READY: bool = False
 EXECUTION_GATE = "SAMPLE_INDEXING_EXECUTE"
 EXECUTION_GATE_VALUE = "task19"
 DEFAULT_WORKSPACE = "task19sample"
@@ -77,6 +106,12 @@ DEFAULT_MANIFEST_PATH: Final = DEFAULT_TASK19_DIR / "manifest.json"
 # placeholder can never equal a real confirmed value ("max_tokens"/"max_completion_tokens"), so
 # a dry-run fingerprint is never mistaken for -- or silently reused as -- an execute fingerprint.
 DRY_RUN_OUTPUT_TOKEN_PARAM: Final = "pending_availability_check"
+# Corpus-level readiness (Task 20): ignored runtime state, separate from Task 19's sample files.
+DEFAULT_INGEST_DIR: Final = Path("artifacts/ingest")
+DEFAULT_READINESS_PATH: Final = DEFAULT_INGEST_DIR / "readiness.json"
+# The accepted Task 19 sample manifest: with the cumulative ledger it gives an empirical
+# cost-per-chunk reference for the dry run (never a forecast; see ``_empirical_reference``).
+DEFAULT_CALIBRATION_MANIFEST: Final = DEFAULT_TASK19_DIR / "manifest_v2.json"
 DESCRIPTION = """\
 Index one or more APPROVED document versions (never a default "whole corpus" set) into the
 production stores: a dedicated sample workspace in Pinecone, Neo4j and JSON KV/status storage,
@@ -217,6 +252,38 @@ def one_summarization_call_reference_cost(chat_model: str) -> str | None:
         return None
 
 
+def _empirical_reference(
+    usage_log: Path | None, calibration_manifest: Path | None, total_chunks: int
+) -> dict[str, Any] | None:
+    """What the accepted Task 19 sample actually cost per chunk, projected to this selection.
+
+    It divides the whole cumulative ledger (failed pilots, an abandoned run and unsettled
+    reservations included, so it errs high) by the chunks of the accepted sample manifest. It is
+    a reference point, not a forecast; ``None`` when either record is missing (never invented).
+    """
+    if usage_log is None or calibration_manifest is None:
+        return None
+    if not usage_log.is_file() or not calibration_manifest.is_file():
+        return None
+    chunks = sum(
+        entry.chunk_count
+        for entry in load_manifest(calibration_manifest).values()
+        if entry.status == "processed"
+    )
+    if chunks == 0:
+        return None
+    spent = load_total_spent(usage_log)
+    per_chunk = (spent / Decimal(chunks)).quantize(Decimal("0.00000001"))
+    return {
+        "ledger_total_usd": str(spent),
+        "calibration_chunks": chunks,
+        "usd_per_chunk": str(per_chunk),
+        "projected_usd": str((per_chunk * total_chunks).quantize(Decimal("0.01"))),
+        "note": "whole cumulative ledger (failures, pilots, unsettled reservations) divided by "
+        "the accepted sample's chunks; a reference, not a forecast",
+    }
+
+
 def build_dry_run_report(
     keys: Sequence[str],
     *,
@@ -230,6 +297,9 @@ def build_dry_run_report(
     max_run_cost_usd: Decimal,
     max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
     reasoning_effort: str | None = None,
+    fallback_max_output_tokens: int | None = None,
+    usage_log: Path | None = None,
+    calibration_manifest: Path | None = None,
 ) -> dict[str, Any]:
     """A read-only report: chunk counts, egress-approved prompts, and a corrected cost estimate.
 
@@ -255,6 +325,7 @@ def build_dry_run_report(
         max_output_tokens=max_output_tokens,
         reasoning_effort=reasoning_effort,
         output_token_param=DRY_RUN_OUTPUT_TOKEN_PARAM,
+        fallback_max_output_tokens=fallback_max_output_tokens,
     )
     retry_multiplier = 1 + max_retries
     system_overhead, user_overhead = real_extraction_prompt_overhead_tokens()
@@ -297,7 +368,12 @@ def build_dry_run_report(
     )
     entity_rel_max = entity_rel_expected * retry_multiplier
 
-    chat_output_tokens_worst_case = total_chunks * max_output_tokens
+    # With the adaptive policy (Task 19, D119) the worst case for a chunk is a first attempt that
+    # truncates at the base ceiling and a retry that uses the whole escalated ceiling: both are
+    # billed, and the prompt is sent twice. Without a fallback the single attempt is the bound.
+    attempts_output_per_chunk = max_output_tokens + (fallback_max_output_tokens or 0)
+    attempt_multiplier = 2 if fallback_max_output_tokens else 1
+    chat_output_tokens_worst_case = total_chunks * attempts_output_per_chunk
     # "Expected" assumes a typical completion uses about a quarter of the worst-case allowance;
     # "max" (used for budget enforcement) always uses the full allowance times every retry.
     chat_output_tokens_expected = total_chunks * (max_output_tokens // 4)
@@ -306,7 +382,10 @@ def build_dry_run_report(
             chat_model, total_chat_input_tokens, chat_output_tokens_expected, prices=CHAT_PRICES
         )
         chat_max = chat_cost(
-            chat_model, total_chat_input_tokens, chat_output_tokens_worst_case, prices=CHAT_PRICES
+            chat_model,
+            total_chat_input_tokens * attempt_multiplier,
+            chat_output_tokens_worst_case,
+            prices=CHAT_PRICES,
         ) * Decimal(retry_multiplier)
         chat_status = "priced"
         chat_expected_str: str | None = str(chat_expected)
@@ -385,10 +464,24 @@ def build_dry_run_report(
             "max_output_tokens_per_call": max_output_tokens,
             "worst_case_output_tokens": chat_output_tokens_worst_case,
             "expected_cost_usd": chat_expected_str,
+            "expected_basis": "heuristic: one quarter of the output allowance per call; Task 19 "
+            "observed larger outputs, so see empirical_reference and the worst case instead",
             "max_cost_usd": chat_max_str,
         },
         "availability_check_cost_usd": availability_check_cost,
         "verification_query_cost_usd": verification_query_cost,
+        "adaptive_extraction": (
+            {
+                "base_max_output_tokens": max_output_tokens,
+                "fallback_max_output_tokens": fallback_max_output_tokens,
+                "worst_case_output_tokens_per_chunk": attempts_output_per_chunk,
+                "worst_case": "every chunk truncates once at the base ceiling and is retried "
+                "to the escalated ceiling; both attempts are billed",
+            }
+            if fallback_max_output_tokens
+            else None
+        ),
+        "empirical_reference": _empirical_reference(usage_log, calibration_manifest, total_chunks),
         "combined_max_cost_usd": combined_max_str,
         "cumulative_cap_usd": str(max_run_cost_usd),
         "exceeds_cap": exceeds_cap,
@@ -441,20 +534,41 @@ def _build_sample_rag(
 
 
 async def _execute_plans(
-    rag: Any, plans: Sequence[IndexPlan], manifest_path: Path, *, allow_reindex: bool
-) -> list[ManifestEntry]:
-    """Index every plan idempotently (``index_version``) against an already-initialized ``rag``.
+    rag: Any,
+    plans: Sequence[IndexPlan],
+    manifest_path: Path,
+    *,
+    allow_reindex: bool,
+    retry_failed: bool = False,
+    journal_path: Path | None = None,
+    report_path: Path | None = None,
+    run_id: str | None = None,
+) -> IndexRunResult:
+    """Index every plan idempotently (``index_versions``) against an already-initialized ``rag``.
 
     Offline-testable on its own: pass a LightRAG built over fake/in-memory stores. The real
     Pinecone/Neo4j wiring lives only in ``_run_execute``, which this never constructs itself.
+    The journal and run report default to files next to the manifest.
     """
-    manifest = load_manifest(manifest_path)
-    entries: list[ManifestEntry] = []
-    for plan in plans:
-        entries.append(
-            await index_version(rag, plan, manifest, manifest_path, allow_reindex=allow_reindex)
-        )
-    return entries
+    return await index_versions(
+        rag,
+        plans,
+        load_manifest(manifest_path),
+        manifest_path=manifest_path,
+        journal_path=journal_path or manifest_path.with_name(manifest_path.stem + ".journal.jsonl"),
+        report_path=report_path or manifest_path.with_name(manifest_path.stem + ".report.json"),
+        run_id=run_id or uuid.uuid4().hex,
+        allow_reindex=allow_reindex,
+        retry_failed=retry_failed,
+    )
+
+
+def run_exit_code(result: IndexRunResult) -> int:
+    """0 clean; 1 finished with failures; 2 stopped on the budget; 3 stopped on a storage
+    error or an unknown write state (the operator must inspect before any rerun)."""
+    if result.aborted is not None:
+        return 2 if result.aborted.reason == "budget" else 3
+    return 1 if result.has_failures else 0
 
 
 def _run_check_availability(
@@ -508,7 +622,10 @@ def _run_execute(
     allow_reindex: bool,
     fallback_max_output_tokens: int | None = None,
     known_large_chunks: Sequence[tuple[str, int]] = (),
-) -> dict[str, Any]:
+    retry_failed: bool = False,
+    journal_path: Path | None = None,
+    report_path: Path | None = None,
+) -> tuple[dict[str, Any], IndexRunResult]:
     _check_execution_gate()
     cap = settings.require_run_budget()  # raises BudgetNotConfiguredError if unset
     # Refuses here, before anything else, if either model has no verified price (Task 19
@@ -519,7 +636,7 @@ def _run_execute(
     client = _build_real_client(settings)
     budget = RunBudget(cap=cap, spent=load_total_spent(usage_log))
 
-    async def run() -> list[ManifestEntry]:
+    async def run() -> IndexRunResult:
         # A fresh, successful availability probe is a precondition of every real run, not a
         # step a caller could forget: it is never skipped, and it is counted against the same
         # cumulative budget as everything that follows. Plans (and their config_fingerprint,
@@ -584,18 +701,144 @@ def _run_execute(
         )
         await rag.initialize_storages()
         try:
-            return await _execute_plans(rag, plans, manifest_path, allow_reindex=allow_reindex)
+            return await _execute_plans(
+                rag,
+                plans,
+                manifest_path,
+                allow_reindex=allow_reindex,
+                retry_failed=retry_failed,
+                journal_path=journal_path,
+                report_path=report_path,
+            )
         finally:
             await rag.finalize_storages()
 
-    entries = asyncio.run(run())
-    return {
-        "mode": "execute",
-        "workspace": workspace,
-        "cumulative_spent_usd": str(budget.spent),
-        "cumulative_cap_usd": str(cap),
-        "indexed": [asdict(entry) for entry in entries],
+    result = asyncio.run(run())
+    manifest = load_manifest(manifest_path)
+    return (
+        {
+            "mode": "execute",
+            "workspace": workspace,
+            "cumulative_spent_usd": str(budget.spent),
+            "cumulative_cap_usd": str(cap),
+            "indexed": [
+                asdict(manifest[o.version_key])
+                for o in result.outcomes
+                if o.status in ("processed", "skipped")
+            ],
+            "run": {
+                "run_id": result.run_id,
+                "counts": result.counts,
+                "aborted": asdict(result.aborted) if result.aborted else None,
+                "outcomes": [asdict(o) for o in result.outcomes],
+            },
+        },
+        result,
+    )
+
+
+def _load_readiness(path: Path, catalog_path: Path) -> dict[str, Any]:
+    """The stored ``--validate`` report, refused unless it is clean and for this exact catalog."""
+    if not path.is_file():
+        raise ConfigurationError(f"no readiness report at {path}; run --validate first")
+    stored: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    if not stored.get("ok"):
+        raise ConfigurationError(
+            "the readiness report is not clean (parser problems or an unreconciled inventory); "
+            "fix the cause and rerun --validate"
+        )
+    held = catalog_baseline_digests(catalog_path)
+    recorded = stored["baseline"]
+    if held is None or (recorded["catalog_input_digest"], recorded["catalog_plan_digest"]) != held:
+        raise ConfigurationError(
+            "the readiness report was made for a different catalog baseline; rerun --validate"
+        )
+    return stored
+
+
+def _all_plan(
+    args: argparse.Namespace,
+    settings: Settings,
+    *,
+    catalog_path: Path,
+    embedding_model: str,
+    chat_model: str,
+    chunk_config: ChunkConfig,
+    max_retries: int,
+    known_large_chunks: Sequence[tuple[str, int]],
+) -> tuple[dict[str, Any], str]:
+    """The full-corpus dry-run report and its plan hash (selection, configuration, preflight,
+    catalog baseline and workspace). Offline: reads the catalog and the readiness report."""
+    readiness = _load_readiness(args.readiness_path, catalog_path)
+    keys = select_versions(catalog_path, include_provisional=args.include_provisional)
+    workspace = args.workspace or settings.lightrag_workspace
+    cap = settings.max_run_cost_usd or Decimal("0.50")
+    report = build_dry_run_report(
+        keys,
+        catalog_path=catalog_path,
+        workspace=workspace,
+        embedding_model=embedding_model,
+        embedding_dim=args.embedding_dim,
+        chat_model=chat_model,
+        chunk_config=chunk_config,
+        max_retries=max_retries,
+        max_run_cost_usd=cap,
+        max_output_tokens=args.max_output_tokens,
+        reasoning_effort=args.reasoning_effort,
+        fallback_max_output_tokens=args.fallback_max_output_tokens,
+        usage_log=args.usage_log,
+        calibration_manifest=args.calibration_manifest,
+    )
+    by_class: dict[str, int] = readiness["versions"]["by_class"]
+    indexable = {VersionClass.INDEXABLE_CONFIRMED.value, VersionClass.INDEXABLE_PROVISIONAL.value}
+    per_version = report.pop("per_version")
+    report["per_version_count"] = len(per_version)
+    report["selection"] = {
+        "scope": "all_including_provisional" if args.include_provisional else "all_confirmed",
+        "versions": len(keys),
+        "excluded_by_class": {k: v for k, v in by_class.items() if k not in indexable},
+        "provisional_not_selected": 0
+        if args.include_provisional
+        else by_class.get(VersionClass.INDEXABLE_PROVISIONAL.value, 0),
     }
+    baseline = readiness["baseline"]
+    plan_hash = compute_plan_hash(
+        selection={p["version_key"]: p["canonical_sha256"] for p in per_version},
+        chunk_config=chunk_config,
+        embedding_model=embedding_model,
+        embedding_dim=args.embedding_dim,
+        chat_model=chat_model,
+        max_output_tokens=args.max_output_tokens,
+        reasoning_effort=args.reasoning_effort,
+        output_token_param=None,  # confirmed by the paid availability probe at execution
+        fallback_max_output_tokens=args.fallback_max_output_tokens,
+        known_large_chunks=known_large_chunks,
+        max_retries=max_retries,
+        readiness_digest=readiness["digest"],
+        catalog_input_digest=baseline["catalog_input_digest"],
+        catalog_plan_digest=baseline["catalog_plan_digest"],
+        workspace=workspace,
+    )
+    report["plan_hash"] = plan_hash
+    return report, plan_hash
+
+
+def _run_validate(args: argparse.Namespace, settings: Settings, chunk_config: ChunkConfig) -> int:
+    reference_dir: Path | None = args.reference_dir or settings.ocr_reference_dir
+    if reference_dir is not None and not reference_dir.is_dir():
+        reference_dir = None  # no reference transcriptions: nothing can be source-verified
+    readiness = corpus_readiness(
+        args.reference_root or settings.reference_root,
+        args.catalog or settings.catalog_path,
+        transcript_dir=args.transcript_dir or settings.ocr_transcript_dir,
+        chunk_config=chunk_config,
+        reference_dir=reference_dir,
+    )
+    payload = readiness.model_dump(mode="json")
+    text = json.dumps(payload, indent=2, sort_keys=True)
+    write_text_atomically(args.readiness_path, text)
+    print(text)
+    return 0 if readiness.ok else 1
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -604,13 +847,32 @@ def main(argv: Sequence[str] | None = None) -> int:
         description=DESCRIPTION,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument(
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument(
         "--keys",
         nargs="+",
         default=(),
-        help="DOC@vN ... (explicit, never all; not used by --check-availability)",
+        help="DOC@vN ... (explicit; not used by --check-availability or --validate)",
     )
-    parser.add_argument("--workspace", default=DEFAULT_WORKSPACE)
+    selection.add_argument(
+        "--all",
+        action="store_true",
+        default=False,
+        help="every confirmed, indexable version in the catalog (--dry-run only: full-corpus "
+        "--execute is refused until Task 11 and a separate budget approval)",
+    )
+    parser.add_argument(
+        "--include-provisional",
+        action="store_true",
+        default=False,
+        help="with --all: also select versions whose identity rests on a single source; they "
+        "are excluded by default and need review (ingestion rules section 4)",
+    )
+    parser.add_argument(
+        "--workspace",
+        default=None,
+        help=f"default: {DEFAULT_WORKSPACE} for --keys, POLICYPILOT_LIGHTRAG_WORKSPACE for --all",
+    )
     parser.add_argument("--chunk-target-chars", type=int, default=DEFAULT_TARGET_CHARS)
     parser.add_argument("--chunk-overlap-chars", type=int, default=DEFAULT_OVERLAP_CHARS)
     parser.add_argument(
@@ -656,6 +918,36 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--usage-log", type=Path, default=DEFAULT_USAGE_LOG)
     parser.add_argument("--manifest-path", type=Path, default=DEFAULT_MANIFEST_PATH)
     parser.add_argument(
+        "--journal-path",
+        type=Path,
+        default=None,
+        help="default: next to the manifest (<manifest>.journal.jsonl)",
+    )
+    parser.add_argument(
+        "--report-path",
+        type=Path,
+        default=None,
+        help="default: next to the manifest (<manifest>.report.json)",
+    )
+    parser.add_argument(
+        "--retry-failed",
+        action="store_true",
+        default=False,
+        help="explicitly approve retrying versions whose last run failed or aborted (--execute "
+        "only; a retry can be billed, so it is never automatic)",
+    )
+    parser.add_argument("--readiness-path", type=Path, default=DEFAULT_READINESS_PATH)
+    parser.add_argument(
+        "--calibration-manifest",
+        type=Path,
+        default=DEFAULT_CALIBRATION_MANIFEST,
+        help="accepted sample manifest used with --usage-log for the empirical cost reference",
+    )
+    parser.add_argument("--approve-plan", default=None, help="the plan hash a dry run printed")
+    parser.add_argument("--reference-root", type=Path, default=None, help="--validate only")
+    parser.add_argument("--transcript-dir", type=Path, default=None, help="--validate only")
+    parser.add_argument("--reference-dir", type=Path, default=None, help="--validate only")
+    parser.add_argument(
         "--allow-reindex",
         action="store_true",
         default=False,
@@ -665,6 +957,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True)
     mode.add_argument("--execute", action="store_true", default=False)
+    mode.add_argument(
+        "--validate",
+        action="store_true",
+        default=False,
+        help="offline: re-parse the whole corpus, reconcile files and versions with the catalog "
+        "and write the readiness report (exit 1 if any problem is found)",
+    )
     mode.add_argument(
         "--check-availability",
         action="store_true",
@@ -676,6 +975,21 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         settings = load_settings()
+        if args.include_provisional and not args.all:
+            raise ConfigurationError("--include-provisional is only meaningful with --all")
+        if args.all and args.execute and not NORMALIZATION_READY:
+            raise ConfigurationError(
+                "full-corpus --execute is blocked: Task 11 (normalization and fingerprinting) "
+                "is not complete, and full paid ingestion needs a separate compatibility and "
+                "budget approval; run --all --dry-run to review the plan"
+            )
+        chunk_config = ChunkConfig(
+            target_chars=args.chunk_target_chars, overlap_chars=args.chunk_overlap_chars
+        )
+        if args.validate:  # offline: needs no model, credential or network
+            return _run_validate(args, settings, chunk_config)
+
+        workspace = args.workspace or DEFAULT_WORKSPACE
         chat_model = args.chat_model or settings.chat_model
         if chat_model is None:
             raise ConfigurationError("no chat model configured (--chat-model or settings)")
@@ -685,17 +999,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(json.dumps(result, indent=2))
             return 0
 
-        if not args.keys:
-            raise ConfigurationError("--keys is required for --dry-run and --execute")
+        if not (args.keys or args.all):
+            raise ConfigurationError("--keys or --all is required for --dry-run and --execute")
         catalog_path = args.catalog or settings.catalog_path
         embedding_model = args.embedding_model or settings.embedding_model
         if embedding_model is None:
             raise ConfigurationError(
                 "no embedding model configured (--embedding-model or settings)"
             )
-        chunk_config = ChunkConfig(
-            target_chars=args.chunk_target_chars, overlap_chars=args.chunk_overlap_chars
-        )
         max_retries = settings.max_retries if args.max_retries is None else args.max_retries
         if max_retries < 0:
             raise ConfigurationError("--max-retries must not be negative")
@@ -708,12 +1019,41 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             known_large_chunks.append((key, int(index_text)))
 
+        if args.all:
+            report, plan_hash = _all_plan(
+                args,
+                settings,
+                catalog_path=catalog_path,
+                embedding_model=embedding_model,
+                chat_model=chat_model,
+                chunk_config=chunk_config,
+                max_retries=max_retries,
+                known_large_chunks=known_large_chunks,
+            )
+            if args.execute:
+                if not args.approve_plan:
+                    raise ConfigurationError(
+                        f"--approve-plan <plan hash> is required; the dry run printed {plan_hash}"
+                    )
+                if args.approve_plan != plan_hash:
+                    raise ConfigurationError(
+                        "--approve-plan does not match the current plan (the selection, the "
+                        "configuration, the parser preflight, the catalog baseline or the "
+                        "workspace changed); review a fresh --all --dry-run"
+                    )
+                raise NotImplementedError(
+                    "full-corpus execution is not enabled in this task; it needs its own "
+                    "approved increment"
+                )
+            print(json.dumps(report, indent=2))
+            return 0
+
         if args.execute:
-            execute_result = _run_execute(
+            execute_result, run_result = _run_execute(
                 settings,
                 args.keys,
                 catalog_path=catalog_path,
-                workspace=args.workspace,
+                workspace=workspace,
                 embedding_model=embedding_model,
                 embedding_dim=args.embedding_dim,
                 chat_model=chat_model,
@@ -726,15 +1066,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 allow_reindex=args.allow_reindex,
                 fallback_max_output_tokens=args.fallback_max_output_tokens,
                 known_large_chunks=known_large_chunks,
+                retry_failed=args.retry_failed,
+                journal_path=args.journal_path,
+                report_path=args.report_path,
             )
             print(json.dumps(execute_result, indent=2))
-            return 0
+            return run_exit_code(run_result)
 
         cap = settings.max_run_cost_usd or Decimal("0.50")
         report = build_dry_run_report(
             args.keys,
             catalog_path=catalog_path,
-            workspace=args.workspace,
+            workspace=workspace,
             embedding_model=embedding_model,
             embedding_dim=args.embedding_dim,
             chat_model=chat_model,
@@ -743,8 +1086,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             max_run_cost_usd=cap,
             max_output_tokens=args.max_output_tokens,
             reasoning_effort=args.reasoning_effort,
+            fallback_max_output_tokens=args.fallback_max_output_tokens,
         )
-    except (ConfigurationError, BudgetError, NotImplementedError) as error:
+    except (
+        ConfigurationError,
+        BudgetError,
+        NotImplementedError,
+        CatalogError,
+        InventoryInputError,
+        OSError,
+    ) as error:
         print(str(error), file=sys.stderr)
         return 2
 
