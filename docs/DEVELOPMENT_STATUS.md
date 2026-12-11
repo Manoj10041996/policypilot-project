@@ -1,6 +1,8 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-11 (Task 20 — corpus-level ingestion orchestration, offline: **completed**; commit
+Last verified: 2026-12-11 (Task 21 — evidence retrieval, graph-linked retrieval, as-of enforcement and
+conflict resolution, offline: **implemented and reviewed on `feat/evidence-retrieval`, committed locally, not merged or pushed**;
+see Task 21 below. Previous: Task 20 — corpus-level ingestion orchestration, offline: **completed**; commit
 `ca558c0` on `feat/initial-ingestion-orchestration`, `--no-ff` merge `ee080da`, pushed; CI run
 48760977352 success on `ee080da`. Full-corpus execution remains disabled pending Task 11, compatibility
 verification and budget approval. Previous: Task 19 — small-sample LightRAG indexing of `CPS-SOP-211@v1`/`@v2`:
@@ -1029,6 +1031,58 @@ test file were added.
 8. **Not done:** any paid call, availability probe, extraction pilot or model evaluation; full-corpus
    indexing; Task 11; commit, merge, push; Task 21.
 
+### Task 21 — Evidence retrieval, as-of enforcement and conflict resolution (implemented and reviewed; four feature commits and one documentation commit on `feat/evidence-retrieval`; **not merged or pushed**)
+
+Scope approved by the user with twelve conditions: injected lifecycle facts reusing the existing
+eligibility engine (missing or unresolved eligibility fails closed); authority, scope and explicit
+overrides accepted as structured input with no hard-coded hierarchy; a five-step conflict sequence;
+bounded adaptive over-fetching and bounded graph traversal; `recognized_only` OCR never answer
+evidence; no paid call and no live database change; no gold answers. Decisions D129–D139. Baseline
+lifecycle derivation, release application, claim extraction, the agent and answer generation stay
+outside this task.
+
+1. **Slice 1 — vector evidence** (`app/retrieval/models.py`, `canonical.py`, `vector.py`). A candidate
+   is a pointer into canonical text: version identity, chunk id, verbatim text, score, `quotable`,
+   and a position. The chunk store's copy of the text is used only to *locate*; records with a
+   malformed id or text, a bad or unknown version, or text absent from the canonical version are
+   dropped and reported (`DropReason`).
+2. **Slice 2 — graph-linked evidence** (`graph.py`). Seed entities by name; a breadth-first walk
+   bounded by hops (0–5, default 2), neighbours per entity (default 5), entities visited (default 50)
+   and chunks returned (default 50); each limit that cut the walk is reported. Entities and relations
+   resolve to chunks only through LightRAG's chunk-tracking rows (the graph's own truncated
+   `source_id` is a counted fallback). No `content` or description field is read anywhere.
+3. **Slice 3 — as-of enforcement** (`eligible.py`). A pure filter over injected
+   `EligibilityDecision`s. Over-fetching widens k, k×growth, … up to `max_fetch` (default 200, at most
+   1000) and ends `enough`, `store_exhausted` or `search_limit_reached`. `build_answer_context` is the
+   only constructor of answer context and filters internally.
+4. **Slice 4 — conflict resolution** (`conflicts.py`). Steps: canonical evidence, temporal and
+   checkpoint eligibility, same rule and applicable scope, established authority and authorized
+   explicit overrides, resolve only when supported else abstain (`UNRESOLVED_CONFLICT`; no surviving
+   claim gives `MISSING_EVIDENCE`).
+5. **Review corrections (made after the first implementation, test-first).** (a) Repeated text was
+   being assigned its first occurrence as if verified: the position is now unverified (`start`,
+   `end`, `locator` are `None`; every occurrence up to 20 is listed; `quotable` is the weakest over
+   all occurrences). (b) Decisions were checked only against `as_of`: they are now checked against the
+   checkpoint, the requested date and the key they are filed under, in all of slices 3 and 4.
+   (c) Adaptive widening re-embedded the question every round: `query_embedding` is now passed
+   through. (d) Overrides gained a scope-coverage rule (an override narrower than the claim it overrides is ignored as `scope_not_covered`), after the user accepted equal-rank overrides only under that and the other conditions in D137. (e) A tracked chunk missing from the chunk store was reported as malformed: it now has its
+   own reason (`CHUNK_NOT_FOUND`). Structural tests were added so that answer context has no score,
+   graph path or description field, and that graph descriptions never reach it.
+6. **Commits, in dependency order** (`feat/evidence-retrieval`; each commit was extracted with
+   `git archive` into a scratch directory and checked there; `models.py` is split between commits 1 and 2):
+
+   | # | Message | Files | Applicable checks on its own snapshot |
+   |:--|:--|:--|:--|
+   | 1 | `feat: retrieve vector evidence` | `app/retrieval/models.py` (without `GraphRetrievalResult` and `CHUNK_NOT_FOUND`), `canonical.py`, `vector.py`, `tests/unit/test_retrieval_vector.py` | format, lint, strict types pass; 30 tests pass (`ae11a95`) |
+   | 2 | `feat: retrieve graph-linked evidence` | the rest of `models.py`, `graph.py`, `tests/unit/test_retrieval_graph.py` | pass; 49 tests (`b8658f6`) |
+   | 3 | `feat: enforce as-of retrieval` | `eligible.py`, `tests/unit/test_retrieval_eligibility.py`, `tests/regression/test_retrieval_temporal_leakage.py` | pass; 89 tests (`a527725`) |
+   | 4 | `feat: resolve policy conflicts with evidence` | `conflicts.py`, `tests/unit/test_retrieval_conflicts.py` (imports `Gate` and `validate_decisions` from slice 3) | pass; 117 tests (`e274de5`) |
+
+   The documentation update (this section) is a fifth, separate commit. Not merged into `main`, not pushed.
+7. **Not done:** any live test, paid call or Pinecone/Neo4j run; the section 10 focused evaluations
+   (`scripts.run_evaluation` and `scripts.ask` do not exist); baseline lifecycle derivation; claim
+   extraction; commit, merge, push; any further task.
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -1162,6 +1216,17 @@ test file were added.
 | D126 | A run continues past a failure only when the error is document-specific (`IndexingNeedsAttentionError`, `ReindexApprovalRequiredError`, `IncompleteChatResponseError`) and the document's row is read back as settled (not `processing`); a budget, storage (Pinecone, graph) or unknown error, an unreadable row or a row still `processing` stops the run and leaves the remaining versions `not_attempted`. Every version is journaled (`started` before any write; `processed`, `skipped`, `failed`, `aborted` after) with an fsync; a version whose last event is `failed` or `aborted` is not retried without `--retry-failed`. Exit codes: 1 failures, 2 budget stop, 3 storage or unknown stop | Task 20 decisions 3 and corrections |
 | D127 | The plan hash binds the selected versions with their content hashes, the whole extraction configuration (chunking, models, dimension, output allowance, reasoning effort, adaptive fallback, known-large chunks, retries), the parser-preflight digest, the catalog baseline digests and the workspace. `output_token_param` is bound as `None` until the paid availability probe confirms it; the per-version `config_fingerprint` binds the confirmed value at execution | Task 20 correction |
 | D128 | Full-corpus `--all --execute` is refused by the module constant `NORMALIZATION_READY = False` (Task 11); even when it is flipped, an exact `--approve-plan` hash is required and the execution wiring is not enabled (`NotImplementedError`) until its own approved increment | Task 20 decision 1 |
+| D129 | Retrieval candidates point into canonical text: the chunk store's copy of a chunk is used only to locate it, and the candidate's text is a verbatim slice of the version's canonical text. A record that is malformed, of an unknown or malformed version, absent from the canonical text, or whose tracked chunk no longer exists is dropped and reported with a reason | CLAUDE.md §5: rebuild answer context from eligible canonical text; no silent skipping |
+| D130 | Repeated text never receives a guessed position: if a chunk's text occurs more than once, `start`, `end` and `locator` are `None`, all occurrences (up to 20) are listed, and `quotable` is the weakest over every occurrence. The quote itself stays valid for citation because it is verbatim in the version | Review finding: the chunk store does not record which occurrence was indexed |
+| D131 | As-of enforcement is a pure filter over injected eligibility decisions. Decisions must match the requested `as_of`, the checkpoint and the version key they are filed under, or the call is refused; a version with no decision is excluded (fail closed). `build_answer_context` is the only constructor of answer context and filters internally; its chunk type has no score, graph path or description field | User conditions 1 and 6; the lifecycle engine stays the single source of eligibility |
+| D132 | `recognized_only` OCR text is locate-only: candidates over it carry `quotable=False` and are excluded as `not_quotable`; claim and override evidence must lie wholly in one quotable block | D57; CLAUDE.md §2 |
+| D133 | Graph traversal is bounded by hops, neighbours per entity, entities visited and chunks returned, in a deterministic order, and the result says which bound cut it. Provenance comes only from chunk-tracking rows; the graph's own `source_id` is a counted, flagged fallback. Merged entity and relationship descriptions are never read | CLAUDE.md §5; user condition 6 |
+| D134 | Adaptive over-fetching widens k, k×growth, … up to `max_fetch` and ends `enough`, `store_exhausted` (the store returned fewer records than asked) or `search_limit_reached`. It never claims complete recall. The caller embeds the question once and passes `query_embedding` | User condition 5; avoids repeated embedding cost |
+| D135 | Conflict resolution takes claims (rule, value, exact evidence span, scope, an established authority rank or none) and explicit overrides as input; no authority hierarchy is built in and no date or recency is an input. Steps: canonical evidence; temporal and checkpoint eligibility; same rule and applicable scope; authority and authorized overrides; resolve only when supported, else abstain | User conditions 2–4 |
+| D136 | A bank target and a regulatory limit are different rule kinds: each kind is resolved within itself and never compared with the other | User condition 4 |
+| D137 | An explicit override counts only if all hold: its evidence is canonical and quotable, its version is eligible for the date and checkpoint, its overriding claim survived the earlier steps, its author's **established** rank is at least the rank of the claim it overrides, and its scope is no narrower than the overridden claim's (`scope_not_covered` otherwise). Equal rank alone or recency never establishes precedence: equal ranks without a valid override are a tie. A claim that is itself overridden does not override; overrides that form a cycle give `UNRESOLVED`; unauthorized or invalid overrides are ignored and reported. The resolver requires trusted, validated structured claims (D139) | User approval 2026-12-11 (equal rank accepted only under these conditions) |
+| D139 | Semantic claim extraction and override-wording validation are deferred to the agent task. The resolver does not read text and cannot judge whether quoted wording overrides anything: an unverified model assertion must never be supplied as an `ExplicitOverride`, and until a validated extraction step exists no override may be treated as authorized in a real integration | User condition 2 |
+| D138 | Vector similarity and graph decay scores are not on one scale: a merged candidate list is ordered deterministically (best score, then chunk id) but that order is not a relevance order | Honest reporting |
 
 ## 5. Verification results
 
@@ -1607,6 +1672,16 @@ Task 19 is completed. No decision numbers were added or changed; D1–D124 are u
 documentation commit that records this is itself not recorded here, so no further documentation
 commit is needed to cite its own CI result.
 
+### Task 21 (local verification before commit, on `feat/evidence-retrieval`)
+
+| Check | Result |
+|:--|:--|
+| Red/green | Each slice's tests were written first and failed on the missing module (`ModuleNotFoundError`); the review corrections were written first and failed (signature and behaviour errors) before the code was changed |
+| Retrieval suites | `test_retrieval_vector` 30, `test_retrieval_graph` 19, `test_retrieval_eligibility` 28, `test_retrieval_conflicts` 28, regression `test_retrieval_temporal_leakage` 12: 117 in all, all passing |
+| Per-commit checks | Each commit extracted with `git archive` into a scratch directory (`app` imported from the extraction): format, lint and strict `mypy app scripts` pass at all four, with 30, 49, 89 and 117 tests passing (before committing, a first stage-1 snapshot failed the format check on a hand-trimmed `models.py`; it was formatted and rechecked, and the committed version passes) |
+| Local full gate (corpus present) | `uv run python -m scripts.check` all 4 PASS on the final code (after the review corrections and the override scope rule): **2082 passed, 11 skipped, 22 deselected**, 632 s. A gate on the committed branch tip is reported in the session, not here |
+| Not run | Any live, paid or Docker test; a credential-free cold-cache clean-room run; a Linux run; CI; the section 10 focused evaluations (the commands do not exist); merge, push |
+
 ### Task 20 (local verification before commit, on `feat/initial-ingestion-orchestration`)
 
 | Check | Result |
@@ -1656,6 +1731,7 @@ result.
 | Private Pinecone delete-LSN diagnostic (`tests/integration/test_pinecone_delete_lsn_diagnostic.py`): deferred and unapproved; its gate `POLICYPILOT_PINECONE_DELETE_LSN_DIAGNOSTIC` must be renamed (the strict settings loader rejects unknown `POLICYPILOT_*` names) before it can run | Only if the delete-LSN design question is reopened |
 | `RETIRED_BY`/`CHANGES_RULE` lineage edges (need release events) | Releases — needs a plan and approval |
 | **Task 20 follow-ups:** full-corpus `--all --execute` wiring (production workspace, its own ledger, `--approve-plan` check against a fresh dry run), after Task 11 and a separate budget approval above the $1.00 cap; the decision whether the 111 provisional versions (524 chunks) are indexed; a Linux-container run of the Task 20 tests | Indexing — needs a plan and approval |
+| **Task 21 follow-ups:** wiring retrieval to real lifecycle facts (baseline derivation, then releases); claim and override extraction from candidate chunks (agent task); a rule table for rule-level effective dates (item 43); a live retrieval check against the Task 19 sample workspace (two query embeddings, needs approval); a validated extraction step that produces trusted claims and overrides (D139); temporal retrieval evaluation probes for graph paths supported only by ineligible versions (item 60) | Retrieval/agent — needs a plan and approval |
 | Bulk real-corpus indexing into LightRAG with the production stores (Neo4j graph, Pinecone vectors); the future ingestion implementation must use `ainsert_custom_chunks` for document-version identities (D111) and keep `delete_llm_cache=False` unless no surviving version shares the deleted version's exact text (D112) | Indexing — needs a plan and approval; depends on Task 11. A two-version sample exists (Task 19); a changed generation configuration needs a fresh workspace (D122) |
 
 ## 7. Unresolved issues and risks
@@ -1852,6 +1928,36 @@ result.
     exception types in D126 (and their `__cause__`/`__context__` chain); any other error stops the run,
     which is conservative but means a new document-specific error type needs adding there. The
     Pinecone adapter buffers writes, so a storage error is always run-stopping.
+58. **Task 21, nothing is eligible for the real corpus yet.** Retrieval takes lifecycle decisions as
+    input; the real catalog has no derived facts, so every real version has no decision and is excluded
+    (fail closed). Retrieval and enforcement were tested with synthetic documents, hand-written facts and
+    file-backed LightRAG with fake embeddings, not with Pinecone or Neo4j.
+59. **Task 21, structured inputs.** Claims, scopes, authority ranks and overrides are supplied by the
+    caller and must come from a trusted, validated step; the resolver re-checks only that each quoted
+    span is verbatim, quotable and eligible. Extracting claims and validating override wording is the
+    agent task (D139). **Unverified model assertions must not be passed in as authorized overrides.**
+    Values are compared as whitespace- and case-normalized text, so "seven" and "7" count as different
+    and the resolver abstains, which is the safe direction.
+60. **Task 21, graph paths.** The walk follows edges that may be supported only by ineligible versions.
+    Every chunk it returns is still rebuilt from canonical text and filtered, so nothing ineligible
+    reaches the context, but a path may be justified only by ineligible evidence. **Future temporal
+    retrieval evaluations must include this case** (a graph path whose supporting chunks are all
+    ineligible on the date) and report how often it surfaces eligible chunks.
+61. **Task 21, over-fetching.** The store applies its own similarity threshold and `top_k` limit
+    (at most 1000); `store_exhausted` and `enough` are not claims of complete recall. Each round re-queries
+    the store; only the embedding is reused.
+62. **Task 21, repeated text.** A chunk whose text occurs more than once has no verified position;
+    `occurrence_spans` is capped at 20. The chunk store does not record the occurrence indexed.
+63. **Task 21, evidence spans.** Claim and override evidence must lie wholly inside one block, so a span
+    crossing blocks is rejected as `not_quotable` even if its blocks are quotable.
+64. **Task 21, rule-level dates.** Only document-version eligibility is applied; when a rule inside a
+    document takes effect is not modelled (item 43).
+65. **Task 21, mixed score scales.** See D138.
+66. **Task 21, equal-rank overrides.** Accepted by user decision only when the overriding authority is
+    established, the override is authorized (rank at least the overridden claim's), its version and claim
+    are temporally eligible, and its scope is no narrower than the overridden claim's (D137).
+67. **Task 21, commit boundaries.** `app/retrieval/models.py` serves slices 1 and 2 and has to be
+    committed in two parts; commit 4 requires commit 3.
 
 ## 8. Missing implementation components
 
@@ -1863,7 +1969,7 @@ result.
 | Normalization/fingerprinting (required before retrieval indexing; the version catalog exists, D62–D70) | `app/ingestion/` | Parsing/catalog |
 | Baseline lifecycle derivation and persisted eligibility (pure eligibility rules exist, D71–D80) | `app/lifecycle/`, `app/storage/` | Parsing/catalog |
 | Pinecone LightRAG adapter (implemented; verified offline and by seven live smoke tests, Task 17; merged and pushed, CI success); native Neo4j graph storage for LightRAG, with a database guard and workspace isolation (implemented and verified offline and against the live container, Task 18; merged and pushed, CI success) | `app/storage/` | Storage compatibility |
-| Indexing and retrieval; Task 19 added a two-version sample indexing path (`app/ingestion/chunking.py`, `app/ingestion/sample_indexing.py`, `app/retrieval/`, `scripts/ingest.py`; merged and pushed, CI success; no bulk indexing, no retrieval orchestration); Task 20 added offline corpus readiness (`--validate`), `--all --dry-run` planning and recoverable, failure-isolating execution of named versions (merged and pushed, CI success; full-corpus execution disabled pending Task 11, compatibility verification and budget approval); `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
+| Indexing and retrieval; Task 19 added a two-version sample indexing path (`app/ingestion/chunking.py`, `app/ingestion/sample_indexing.py`, `app/retrieval/`, `scripts/ingest.py`; merged and pushed, CI success; no bulk indexing, no retrieval orchestration); Task 20 added offline corpus readiness (`--validate`), `--all --dry-run` planning and recoverable, failure-isolating execution of named versions (merged and pushed, CI success; full-corpus execution disabled pending Task 11, compatibility verification and budget approval); `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval; Task 21 added offline candidate retrieval, as-of enforcement and conflict resolution (`app/retrieval/models.py`, `canonical.py`, `vector.py`, `graph.py`, `eligible.py`, `conflicts.py`; implemented, reviewed, not yet committed; lifecycle decisions are injected, no real corpus wiring) | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
 | Deadline, SQL and regulation tools | `app/tools/` | Tools |
 | Agent, answer generation, citation validation | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
 | Change feed processor | `app/lifecycle/`, `scripts/apply_changes.py` | Releases |
