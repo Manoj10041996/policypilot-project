@@ -50,6 +50,8 @@ def test_defaults_need_no_credentials_or_budget() -> None:
     assert settings.lightrag_workspace == "policypilot"
     assert settings.case_db_max_rows == 100
     assert settings.case_db_timeout_seconds == 5
+    assert settings.allow_live_regulation_apis is False
+    assert settings.regulation_cache_dir == Path("artifacts/regulation_cache")
     assert settings.max_agent_steps == 8
     assert settings.max_retries == 2
     assert settings.request_timeout_seconds == 60
