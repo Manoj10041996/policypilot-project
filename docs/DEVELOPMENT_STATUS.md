@@ -1,6 +1,8 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-11 (Task 21 — evidence retrieval, graph-linked retrieval, as-of enforcement and
+Last verified: 2026-12-12 (Phase 5 — deterministic tools, offline: **completed locally**; commits
+`57be752`, `843e914`, `403609d` on `feat/deterministic-tools`, `--no-ff` merge `d11d308`; **not pushed, CI not
+run**; see Phase 5 below. Previous: 2026-12-11, Task 21 — evidence retrieval, graph-linked retrieval, as-of enforcement and
 conflict resolution, offline: **completed**; commits `ae11a95`..`99645ef` on `feat/evidence-retrieval`, `--no-ff` merge `5753cca`, pushed; CI run
 48791950197 success on `5753cca`;
 see Task 21 below. Previous: Task 20 — corpus-level ingestion orchestration, offline: **completed**; commit
@@ -39,6 +41,8 @@ pushed. Task 18, native Neo4j graph storage for LightRAG, the Neo4j database gua
 code-only (no LLM) lineage and regulation links checked against the catalog (D107–D116), is
 merged and pushed (`c21db11`). Task 19 (D117–D124) indexed two document versions (26 chunks) into the
 production stores as a small sample; it is completed, merged and pushed (`df364d8`, CI success).
+Phase 5 added deterministic tools under `app/tools/` (case-database access, deadline
+calculation, regulation evidence; D140–D150), merged locally; nothing calls them yet.
 No normalization, baseline lifecycle derivation, release application, rule table, authority
 rules, bulk corpus indexing, retrieval or answering exists yet; Task 11 (normalization and fingerprinting) awaits plan approval and is
 required before any retrieval indexing.
@@ -1084,6 +1088,35 @@ outside this task.
    (`scripts.run_evaluation` and `scripts.ask` do not exist); baseline lifecycle derivation; claim
    extraction; any further task. All documented limitations (items 58–67) are unchanged by the merge.
 
+### Phase 5 — Deterministic tools (completed locally; commits `57be752`, `843e914`, `403609d` on `feat/deterministic-tools`, `--no-ff` merge `d11d308`; not pushed)
+
+Scope approved by the user as three slices, with corrections on SQL security, personal-data
+minimisation, Regulation E exceptions, Regulation Z billing cycles and version-specific limits, and a
+later review of date fixtures, business-day labelling and the prompt boundary. Code only: no model
+call, no paid call, no live request. "Phase 5" is the user's name for this work; it is not mapped to a
+task number here. Decisions D140–D150.
+
+1. **Safe case-database queries** (`app/tools/case_db.py`, `case_schema.py`, `case_models.py`):
+   read-only connection, table, column and function allowlist, authorizer, compiled-plan check, row
+   and time limits, typed lookups, a restricted `run_select`.
+2. **Case deadlines** (`deadlines.py`, `business_days.py`, `deadline_rules.py`, `deadline_models.py`,
+   `prompt_boundary.py`): Regulation E and Z obligations from stored case facts and actual statement
+   cycles; bank targets separate from legal limits; the only route for case data into a prompt.
+3. **Regulation evidence** (`regulations.py`, `verified_rules.py`, `live_regulations.py`,
+   `regulation_retrieval.py`): integrity-checked local versions, pinned rule constants, and an eCFR and
+   Federal Register client that is off unless authorised.
+
+Four new settings (in `.env.example`): `POLICYPILOT_CASE_DB_MAX_ROWS`,
+`POLICYPILOT_CASE_DB_TIMEOUT_SECONDS`, `POLICYPILOT_ALLOW_LIVE_REGULATION_APIS` (default `false`),
+`POLICYPILOT_REGULATION_CACHE_DIR`. No dependency change.
+
+**Defects found and fixed before commit:** (a) SQLite does not report `USING` or `NATURAL` join
+columns to the authorizer, so a personal value could be matched and inferred from a row count; the
+compiled plan is now checked (D140). (b) Several deadline test fixtures had impossible date order
+(a transfer after the notice or after the statement showing it) and the engine accepted it; fixtures
+were corrected and the engine now refuses such records (D150). (c) Stored `notice_type` text was
+copied into an assessment note.
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -1228,6 +1261,17 @@ outside this task.
 | D137 | An explicit override counts only if all hold: its evidence is canonical and quotable, its version is eligible for the date and checkpoint, its overriding claim survived the earlier steps, its author's **established** rank is at least the rank of the claim it overrides, and its scope is no narrower than the overridden claim's (`scope_not_covered` otherwise). Equal rank alone or recency never establishes precedence: equal ranks without a valid override are a tie. A claim that is itself overridden does not override; overrides that form a cycle give `UNRESOLVED`; unauthorized or invalid overrides are ignored and reported. The resolver requires trusted, validated structured claims (D139) | User approval 2026-12-11 (equal rank accepted only under these conditions) |
 | D139 | Semantic claim extraction and override-wording validation are deferred to the agent task. The resolver does not read text and cannot judge whether quoted wording overrides anything: an unverified model assertion must never be supplied as an `ExplicitOverride`, and until a validated extraction step exists no override may be treated as authorized in a real integration | User condition 2 |
 | D138 | Vector similarity and graph decay scores are not on one scale: a merged candidate list is ordered deterministically (best score, then chunk id) but that order is not a relevance order | Honest reporting |
+| D140 | The case database is opened read-only with a table, column and function allowlist and an authorizer; a personal column is rejected wherever it appears, never replaced by NULL; because the authorizer does not see `USING`/`NATURAL` join columns, any compiled plan that reads a personal column (or an index holding one) is rejected too | Approved SQL-security condition; probed on SQLite 3.50.4 |
+| D141 | Typed lookups are preferred; `run_select` exists for aggregates and masks customer-linked identifiers unless asked. Masking is output minimisation, not a security boundary | Minimise identifiers |
+| D142 | The recorded notice date is the only trigger for counting; `policy_as_of` (explicit, else the notice date) selects the rule version | Policy date and trigger date are different questions |
+| D143 | New-account, point-of-sale and foreign conditions are derived from the underlying facts (first deposit, channel `POS`, country other than `US`); stored flags and periods are only compared and conflicts reported | Use actual case facts |
+| D144 | Business days are counted on the CPS-SOP-231 Federal Reserve calendar and labelled `bank_calendar`; `met` stays undetermined (`met_by_bank_calendar` carries the comparison) and such a count never removes an obligation unless the operating calendar is verified. The loader never marks it verified | 12 CFR 1005.2(d) defines a business day by the institution's open offices |
+| D145 | Regulation Z cycles are `(previous closing date, closing date]`; resolution is due at the end of two complete cycles after the cycle of receipt, capped at 90 days; missing or gapped statements give insufficient evidence | Supplement I, comment 13(c)(2) |
+| D146 | Rule constants come only from local versions of 12 CFR 1005.11 and 1026.13 that are pinned by SHA-256 and contain the expected wording; never from live text | No unverified or present-day rule for another date |
+| D147 | Local regulation coverage is 2017-01-01 to the manifest date, separate from version effective dates; outside it nothing is substituted | Never serve current text for an unavailable version |
+| D148 | Live eCFR and Federal Register calls are off by default, considered only when local data cannot answer, paced, cached and retried within bounds | `docs/LIVE_APIS.md`; approval required |
+| D149 | Case data reaches a prompt only through `prompt_payload`: an allowlisted case view or the deadline assessment; free-form SQL results, raw rows and stored free text are refused | Approved boundary |
+| D150 | A notice before its transfer, or a statement sent before the transfer it should show, gives insufficient evidence | Impossible records must not produce dates |
 
 ## 5. Verification results
 
@@ -1734,6 +1778,31 @@ and a separate budget approval above the $1.00 cap is given. The documentation c
 this is itself not recorded here, so no further documentation commit is needed to cite its own CI
 result.
 
+### Phase 5 (local verification before commit, on `feat/deterministic-tools`, 2026-12-11 to 2026-12-12)
+
+| Check | Result |
+|:--|:--|
+| Red/green | Tests were written before their code and failed on the missing module or name; the join-bypass and review tests failed before their fixes |
+| Per-commit snapshots | Trees `6ecffc67`, `3d6d8851`, `8d94a4d9`, each exported with its own locked environment and no corpus: format, lint and types pass; **2113 / 2243 / 2307 passed, 1 failed, 78 / 78 / 83 skipped**. The failure each time was the existing git-state test (the exports had no `.git`); rerun in a real clone of each snapshot it passed. Real-data tests: 4, 4 and 9 passed |
+| Commit trees | The three commits' trees equal the tested snapshot trees |
+| Local full gate (corpus present) | `scripts.check` all 4 PASS on the final code: **2380 passed, 11 skipped, 23 deselected**, 600 s |
+| Interrupted runs | A background gate was stopped by the system for low memory during the review verification; it was rerun one job at a time |
+| Not run | Any live or paid call (including the eCFR smoke test), Docker tests, the section 10 focused evaluations (commands do not exist), a full gate with the corpus on snapshots 1 and 2, Linux, CI |
+
+### Phase 5 post-merge verification (2026-12-12)
+
+`feat/deterministic-tools` (`403609d`, tree `8d94a4d9`) was merged with `--no-ff` into `main` as
+`d11d308` (parents `2911ef7` and `403609d`; tree equal to the branch tree). The branch is kept.
+
+| Step | Result |
+|:--|:--|
+| Baseline before the merge | Branch clean; after a fetch `main` equalled `origin/main` at `2911ef7` (0 ahead, 0 behind). The first merge attempt failed on `-F -` before changing anything and was repeated with a message file |
+| Lock | `uv lock --check --offline` (uv 0.11.4): 102 packages, exit 0 |
+| Static checks on the merge diff | 28 files, +6199/−0; `git diff --check` clean; no forbidden path, key pattern or CR in committed files; `CLAUDE.md`, `pyproject.toml`, `uv.lock` unchanged |
+| Full gate on merged `main` (corpus present) | `scripts.check` all 4 PASS: **2380 passed, 11 skipped, 23 deselected**, 420 s |
+| Clean room, credential-free and cold-cache | A local clone of `main` with no `.env` or corpus, credential variables removed, its own locked environment, empty `TIKTOKEN_CACHE_DIR` and `DATA_GYM_CACHE_DIR`: all 4 PASS, **2308 passed, 83 skipped, 23 deselected**, 135 s; both caches stayed empty. It reconciles with the full gate (2308 + 83 = 2380 + 11 = 2391) |
+| Not run | Push, CI, any live, paid or Docker test, Linux |
+
 ## 6. Pending work
 
 | Item | When |
@@ -1753,6 +1822,7 @@ result.
 | **Task 20 follow-ups:** full-corpus `--all --execute` wiring (production workspace, its own ledger, `--approve-plan` check against a fresh dry run), after Task 11 and a separate budget approval above the $1.00 cap; the decision whether the 111 provisional versions (524 chunks) are indexed; a Linux-container run of the Task 20 tests | Indexing — needs a plan and approval |
 | **Task 21 follow-ups:** wiring retrieval to real lifecycle facts (baseline derivation, then releases); claim and override extraction from candidate chunks (agent task); a rule table for rule-level effective dates (item 43); a live retrieval check against the Task 19 sample workspace (two query embeddings, needs approval); a validated extraction step that produces trusted claims and overrides (D139); temporal retrieval evaluation probes for graph paths supported only by ineligible versions (item 60) | Retrieval/agent — needs a plan and approval |
 | Bulk real-corpus indexing into LightRAG with the production stores (Neo4j graph, Pinecone vectors); the future ingestion implementation must use `ainsert_custom_chunks` for document-version identities (D111) and keep `delete_llm_cache=False` unless no surviving version shares the deleted version's exact text (D112) | Indexing — needs a plan and approval; depends on Task 11. A two-version sample exists (Task 19); a changed generation configuration needs a fresh workspace (D122) |
+| **Phase 5 follow-ups:** call the tools from the agent, taking case data only through `prompt_payload`; typed aggregate queries for database questions; the live eCFR smoke test; verification of an operating calendar; push and CI; the `CLAUDE.md` section 9 starter-state text, which still says no tools exist | Agent, or on approval |
 
 ## 7. Unresolved issues and risks
 
@@ -1979,6 +2049,27 @@ result.
 67. **Task 21, commit boundaries.** `app/retrieval/models.py` serves slices 1 and 2 and has to be
     committed in two parts; commit 4 requires commit 3.
 
+68. **Phase 5, regulation coverage ends 2026-11-23.** A policy date after the snapshot, including
+    today, gives insufficient evidence for rule constants and local text. The latest notice date in
+    the case database is 2026-11-20.
+69. **Phase 5, stored flags disagree with account facts.** In 737 case records the `new_account` flag
+    contradicts the 30-day rule applied to first-deposit and transaction dates. The engine follows the
+    dates and reports the conflict, so some deadlines differ from the stored periods.
+70. **Phase 5, unconfirmed conventions.** Channel `POS` is a point-of-sale debit transaction; a country
+    other than `US` is not initiated within a state; the case's `statement_sent_date` is the first
+    statement showing the error; day 30 is inside the new-account window; a notice on a closing date
+    belongs to the cycle that closes.
+71. **Phase 5, not modelled.** Limited Regulation E coverage, the prepaid periodic-statement
+    alternative (1005.18(e)), the $50 withholding, the five-business-day honour period, rule-level
+    effective dates (item 43), and verbatim verification of an internal target's quote.
+72. **Phase 5, rule pinning.** The pinned versions were checked by an automated phrase test; only the
+    2019-04-01 versions were also read in full.
+73. **Phase 5, live client untested against the real APIs.** A full-text response carries no date, the
+    eCFR up-to-date date is not checked, and tables in live text are flattened.
+74. **Phase 5, limits of the safeguards.** Identifier masking can be defeated by crafted SQL; the plan
+    check depends on SQLite `EXPLAIN` opcodes (run on Windows only so far); `prompt_payload` binds only
+    code that calls it (a static test flags new uses of free-form SQL).
+
 ## 8. Missing implementation components
 
 | Component | Target | Phase |
@@ -1990,7 +2081,7 @@ result.
 | Baseline lifecycle derivation and persisted eligibility (pure eligibility rules exist, D71–D80) | `app/lifecycle/`, `app/storage/` | Parsing/catalog |
 | Pinecone LightRAG adapter (implemented; verified offline and by seven live smoke tests, Task 17; merged and pushed, CI success); native Neo4j graph storage for LightRAG, with a database guard and workspace isolation (implemented and verified offline and against the live container, Task 18; merged and pushed, CI success) | `app/storage/` | Storage compatibility |
 | Indexing and retrieval; Task 19 added a two-version sample indexing path (`app/ingestion/chunking.py`, `app/ingestion/sample_indexing.py`, `app/retrieval/`, `scripts/ingest.py`; merged and pushed, CI success; no bulk indexing, no retrieval orchestration); Task 20 added offline corpus readiness (`--validate`), `--all --dry-run` planning and recoverable, failure-isolating execution of named versions (merged and pushed, CI success; full-corpus execution disabled pending Task 11, compatibility verification and budget approval); `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval; Task 21 added offline candidate retrieval, as-of enforcement and conflict resolution (`app/retrieval/models.py`, `canonical.py`, `vector.py`, `graph.py`, `eligible.py`, `conflicts.py`; merged and pushed, CI success; lifecycle decisions are injected, no real corpus wiring) | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
-| Deadline, SQL and regulation tools | `app/tools/` | Tools |
+| Deadline, SQL and regulation tools (implemented and verified offline, Phase 5; merged locally, not pushed; not yet called by any agent or CLI) | `app/tools/` | Tools |
 | Agent, answer generation, citation validation | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
 | Change feed processor | `app/lifecycle/`, `scripts/apply_changes.py` | Releases |
 | Ask endpoint and ask CLI (health endpoint exists) | `app/api/`, `scripts/ask.py` | Evaluation/API |
