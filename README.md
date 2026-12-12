@@ -3,14 +3,14 @@
 Agentic RAG and knowledge-graph assistant that answers disputes and compliance questions for the
 fictional Harborline Bank with cited, date-aware answers. Learning project; not an authorized banking deployment.
 
-**Status:** foundation plus a read-only source inventory and HTML, email, XLSX, PPTX, PDF (text
-layer) and DOCX parsers (a library module; no command yet): offline quality checks, CI, validated
-settings, request/answer contracts, a health endpoint and a corpus inventory command. OCR of the 7
-scanned PDFs runs in a pinned Docker image and is a **restricted capability**: its accuracy
-targets failed, so OCR text only helps locate evidence and is never quoted or trusted on its own
-(decision D57). Indexing, question answering, change releases and evaluation are not implemented
-yet (a two-version sample was indexed in Task 19; full-corpus indexing is blocked), so there is no ask command. Progress, decisions and
-open issues: [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md).
+**Status:** a first question-answering slice. The `ask` command answers case and deadline
+questions offline from the case database, deadline calculator and regulation snapshot.
+Regulation and document questions need paid model calls; **no paid or live run of `ask` has been
+made yet**, and document answers are limited to `CPS-SOP-211` versions 1 and 2. Change releases,
+full-corpus indexing and evaluation are not implemented. OCR of the 7 scanned PDFs runs in a
+pinned Docker image and is a **restricted capability**: its accuracy targets failed, so OCR text
+only helps locate evidence and is never quoted or trusted on its own (decision D57). Progress,
+decisions and open issues: [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md).
 Architecture: [`docs/policy-pilot-final.drawio.html`](docs/policy-pilot-final.drawio.html).
 
 ## Prerequisites
@@ -75,6 +75,66 @@ Settings come from environment variables and an optional `.env` file in the curr
 using the names in `.env.example` (environment variables win over `.env`). Empty values count as
 unset, unknown `POLICYPILOT_*` names are rejected, and errors never print values. No credential or
 budget is needed to start the API; paid operations will require `POLICYPILOT_MAX_RUN_COST_USD`.
+
+## Ask a question
+
+```powershell
+uv run --locked python -m scripts.ask --question "When was provisional credit due for HL-2025-002252, and was it met?"
+uv run --locked python -m scripts.ask --question "What is the status of HL-2025-000778?"
+uv run --locked python -m scripts.ask --question "When is provisional credit due for HL-2025-002252?" --as-of 2018-06-01
+```
+
+These three need only the reference clone: no key, no network, no model and no other build step.
+The command prints one JSON response (`answer`, `as_of`, `as_of_source`, `citations`,
+`tool_evidence`, `reg_refs`, `refused`, `refusal_reason`). `--as-of` selects which rules apply
+and always wins; without it a case question uses the case's notice date and anything else uses
+today. Exit codes: 0 an answer or a refusal; 2 unusable input or configuration, a paid call that
+was not allowed, or a budget stop.
+
+| Question | Evidence | Needs |
+|:--|:--|:--|
+| Case number and a deadline word | case record, deadline calculator, the governing regulation paragraph | reference clone |
+| Case number otherwise | allowlisted case fields (no personal data) | reference clone |
+| A regulation section (`12 CFR 1005.11`, "Regulation Z") | dated local regulation text | `--allow-paid` |
+| Anything else | eligible chunks of the sample index | both prerequisites below, `--allow-paid` |
+
+Without `--allow-paid` no paid or live call is made, whatever `.env` holds. With it you also need
+`OPENAI_API_KEY`, a priced `POLICYPILOT_CHAT_MODEL` and `POLICYPILOT_MAX_RUN_COST_USD` (the cap
+for that run; usage is logged to `artifacts/ask/usage.jsonl`). The question, with internal
+account identifiers masked, and the offered passages are sent to OpenAI.
+
+### Prerequisite 1 for document questions: the version catalog (offline, free)
+
+```powershell
+uv run --locked python -m scripts.build_catalog
+```
+
+About a minute. It records which versions exist and supplies the canonical text that quotes are
+copied from. See "Version catalog" below.
+
+### Prerequisite 2 for document questions: the sample index (paid and live)
+
+Indexes `CPS-SOP-211` versions 1 and 2 (26 chunks) into the `task19samplev2` workspace. It needs
+Prerequisite 1, `docker compose up -d neo4j`, a Pinecone index named by `PINECONE_INDEX_NAME`,
+`OPENAI_API_KEY`, `PINECONE_API_KEY`, `NEO4J_PASSWORD`, both model settings and a budget cap.
+
+```powershell
+$keys = "CPS-SOP-211@v1", "CPS-SOP-211@v2"
+$options = "--workspace", "task19samplev2", "--manifest-path", "artifacts/task19/manifest_v2.json",
+  "--max-output-tokens", "3000", "--reasoning-effort", "none",
+  "--fallback-max-output-tokens", "6000", "--known-large-chunk", "CPS-SOP-211@v1:1"
+
+uv run --locked python -m scripts.ingest --keys $keys @options            # dry run: offline, free
+$env:SAMPLE_INDEXING_EXECUTE = "task19"
+uv run --locked python -m scripts.ingest --keys $keys @options --execute  # paid
+```
+
+The dry run was checked with these options. The `--execute` line has not been re-run since the
+sample was first indexed (Task 19, about $0.80 including failed attempts).
+
+A document answer is the model's choice of passages, copied word for word by code. Code rejects
+a passage about a different duty from the one asked (and, for "how long" questions, one stating
+no period), but that check cannot prove that a passage answers the question: read the quote.
 
 ## Source inventory (read-only)
 
