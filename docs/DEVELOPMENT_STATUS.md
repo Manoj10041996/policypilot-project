@@ -1,7 +1,7 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-12 (Phase 6 — agent and answers, first slice, **offline only**, committed on
-`feat/agent-answers`, not merged or pushed; see Phase 6 below. Previous: baseline lifecycle pilot, **CPS-SOP-211 v1/v2 only**: commit
+Last verified: 2026-12-12 (Phase 6 — agent and answers, first slice, **offline only**: merged into
+`main` as `aa4ed5b`; post-merge checks passed; see Phase 6 below. Previous: baseline lifecycle pilot, **CPS-SOP-211 v1/v2 only**: commit
 `07db1d2` on `feat/baseline-lifecycle`, `--no-ff` merge `47c4490`; offline and post-merge checks
 passed; its real-corpus test **skips in CI**; see the pilot entry below. Previous: Phase 5 — deterministic tools, offline: **completed**; commits
 `57be752`, `843e914`, `403609d` on `feat/deterministic-tools`, `--no-ff` merge `d11d308`, documentation
@@ -47,7 +47,7 @@ merged and pushed (`c21db11`). Task 19 (D117–D124) indexed two document versio
 production stores as a small sample; it is completed, merged and pushed (`df364d8`, CI success).
 Phase 5 added deterministic tools under `app/tools/` (case-database access, deadline
 calculation, regulation evidence; D140–D150), merged and pushed (CI success on `5ad3de2`).
-Phase 6 (D155–D161, not yet merged) adds a question-answering workflow and `scripts.ask` over them.
+Phase 6 (D155–D161, `--no-ff` merge `aa4ed5b`) adds a question-answering workflow and `scripts.ask` over them.
 A baseline lifecycle pilot derives facts for one document family, CPS-SOP-211 v1/v2 (D151–D154).
 No normalization, corpus-wide lifecycle derivation, release application, rule table, authority
 rules or bulk corpus indexing exists yet; answering is limited to the Phase 6 slice; Task 11 (normalization and fingerprinting) awaits plan approval and is
@@ -1145,7 +1145,7 @@ it needs the reference corpus and the OCR transcripts, neither of which CI has. 
 unit tests (`tests/unit/test_lifecycle_baseline.py`, 51 tests), one of which builds a small real catalog.
 The real dates above are therefore verified locally only.
 
-### Phase 6 — Agent and answers, first slice (five commits on `feat/agent-answers`; **not merged or pushed**)
+### Phase 6 — Agent and answers, first slice (commits `a4d1bd8`, `8cb0a5b`, `8d4ef32`, `d941caa`, `eb425f9` on `feat/agent-answers`, `--no-ff` merge `aa4ed5b`)
 
 Scope approved by the user with these conditions: real document answers limited to `CPS-SOP-211`
 v1/v2; rules-based routing; LangGraph added with `uv add langgraph`; a multi-tool case-compliance
@@ -1173,7 +1173,7 @@ with nothing saying a step had been left out.
 
 **Not done:** focused evaluations (`scripts.run_evaluation` does not exist); paid and live smoke
 runs; aggregate database questions; bank targets combined with legal limits; authority resolution;
-graph retrieval; the API endpoint; CI (nothing is pushed).
+graph retrieval; the API endpoint.
 
 ## 4. Decisions
 
@@ -1909,6 +1909,17 @@ cite its own CI result.
 | Offline `ask` on supplied data | Case, deadline, explicit `--as-of`, unknown case, not-covered and action-request questions answered or refused; regulation and document questions stop at `--allow-paid` |
 | Not run | 23 live and `ocr` tests; any paid or live call; Linux CI; a clean-room run without `.env` and corpus; focused evaluations |
 
+### Phase 6 post-merge verification (2026-12-12)
+
+| Step | Result |
+|:--|:--|
+| Each commit on its own | Format, lint, types and the new tests passed in a temporary worktree without `.env` or supplied data (46, 70, 81, 117 and 126 tests, cumulative) |
+| Commit order | Validate and generate precede orchestrate, unlike the task description, so that every commit imports |
+| Before the merge | After a fetch `main` was clean and equal to `origin/main` at `d0a60db` |
+| Merge | `aa4ed5b` (parents `d0a60db` and `eb425f9`; tree equal to the branch tree). The branch is kept and not pushed |
+| Full gate on merged `main` (supplied data present) | All 4 PASS: **2547 passed, 11 skipped, 23 deselected**, 1772 s (626 s before the merge; the cause of the difference was not investigated); one known FastAPI `DeprecationWarning` |
+| Not run | 23 live and `ocr` tests; any paid or live call; focused evaluations. The push and CI result of the commit recording this are not recorded here |
+
 ## 6. Pending work
 
 | Item | When |
@@ -1928,7 +1939,7 @@ cite its own CI result.
 | **Task 20 follow-ups:** full-corpus `--all --execute` wiring (production workspace, its own ledger, `--approve-plan` check against a fresh dry run), after Task 11 and a separate budget approval above the $1.00 cap; the decision whether the 111 provisional versions (524 chunks) are indexed; a Linux-container run of the Task 20 tests | Indexing — needs a plan and approval |
 | **Task 21 follow-ups:** wiring retrieval to real lifecycle facts (baseline derivation, then releases); claim and override extraction from candidate chunks (agent task); a rule table for rule-level effective dates (item 43); a live retrieval check against the Task 19 sample workspace (two query embeddings, needs approval); a validated extraction step that produces trusted claims and overrides (D139); temporal retrieval evaluation probes for graph paths supported only by ineligible versions (item 60) | Retrieval/agent — needs a plan and approval |
 | Bulk real-corpus indexing into LightRAG with the production stores (Neo4j graph, Pinecone vectors); the future ingestion implementation must use `ainsert_custom_chunks` for document-version identities (D111) and keep `delete_llm_cache=False` unless no surviving version shares the deleted version's exact text (D112) | Indexing — needs a plan and approval; depends on Task 11. A two-version sample exists (Task 19); a changed generation configuration needs a fresh workspace (D122) |
-| **Phase 6 follow-ups:** merge and push (user approval); paid smoke run of one regulation and one document question (needs a cost estimate and approval; Neo4j and Pinecone live); focused evaluations once the runner exists; aggregate queries; bank targets beside legal limits; the `CLAUDE.md` section 9 starter-state text | Agent, on approval |
+| **Phase 6 follow-ups:** paid smoke run of one regulation and one document question (needs a cost estimate and approval; Neo4j and Pinecone live); focused evaluations once the runner exists; aggregate queries; bank targets beside legal limits; the `CLAUDE.md` section 9 starter-state text | Agent, on approval |
 | **Phase 5 follow-ups:** typed aggregate queries for database questions; **pending:** the live eCFR smoke test and the section 10 focused evaluations; verification of an operating calendar; the `CLAUDE.md` section 9 starter-state text, which still says no tools exist | Agent, or on approval |
 | **Baseline lifecycle pilot follow-ups:** the other two-version families, then families with three or more; further "Supersedes" formats (58 versions have such a row, in several styles); cross-document replacement such as `DOP-211`; persisting eligibility and wiring it into retrieval | Parsing/catalog — needs a plan and approval |
 
@@ -2209,8 +2220,8 @@ cite its own CI result.
 | Baseline lifecycle derivation (pilot only: CPS-SOP-211 v1/v2, D151–D154) and persisted eligibility (pure eligibility rules exist, D71–D80) | `app/lifecycle/`, `app/storage/` | Parsing/catalog |
 | Pinecone LightRAG adapter (implemented; verified offline and by seven live smoke tests, Task 17; merged and pushed, CI success); native Neo4j graph storage for LightRAG, with a database guard and workspace isolation (implemented and verified offline and against the live container, Task 18; merged and pushed, CI success) | `app/storage/` | Storage compatibility |
 | Indexing and retrieval; Task 19 added a two-version sample indexing path (`app/ingestion/chunking.py`, `app/ingestion/sample_indexing.py`, `app/retrieval/`, `scripts/ingest.py`; merged and pushed, CI success; no bulk indexing, no retrieval orchestration); Task 20 added offline corpus readiness (`--validate`), `--all --dry-run` planning and recoverable, failure-isolating execution of named versions (merged and pushed, CI success; full-corpus execution disabled pending Task 11, compatibility verification and budget approval); `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval; Task 21 added offline candidate retrieval, as-of enforcement and conflict resolution (`app/retrieval/models.py`, `canonical.py`, `vector.py`, `graph.py`, `eligible.py`, `conflicts.py`; merged and pushed, CI success; lifecycle decisions are injected, no real corpus wiring) | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
-| Deadline, SQL and regulation tools (implemented and verified offline, Phase 5; merged and pushed, CI success; called by the Phase 6 workflow, not yet merged; live eCFR smoke test and focused evaluations pending) | `app/tools/` | Tools |
-| Agent, answer generation, citation validation (Phase 6 first slice: implemented and tested offline, not yet merged; no paid or live run) | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
+| Deadline, SQL and regulation tools (implemented and verified offline, Phase 5; merged and pushed, CI success; called by the Phase 6 workflow (merged); live eCFR smoke test and focused evaluations pending) | `app/tools/` | Tools |
+| Agent, answer generation, citation validation (Phase 6 first slice: implemented and tested offline, merged; no paid or live run) | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
 | Change feed processor | `app/lifecycle/`, `scripts/apply_changes.py` | Releases |
 | Ask endpoint and ask CLI (health endpoint exists) | `app/api/`, `scripts/ask.py` | Evaluation/API |
 | Docker | `Dockerfile`, `compose.yaml`, `.dockerignore` | Storage/API |
