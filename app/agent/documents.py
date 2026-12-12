@@ -1,0 +1,55 @@
+"""Eligible document evidence for one question and date.
+
+Only versions with an eligible lifecycle decision for ``as_of`` reach the context, and only the
+canonical text of versions the source holds, so the source also bounds which documents can ever
+be answered from.
+"""
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import date
+from typing import Final
+
+from app.lifecycle.eligibility import evaluate
+from app.lifecycle.facts import BASELINE, LifecycleFact
+from app.retrieval.canonical import CanonicalSource
+from app.retrieval.eligible import (
+    AnswerContext,
+    OverfetchLimits,
+    build_answer_context,
+    retrieve_eligible,
+)
+from app.retrieval.models import RetrievalResult
+from app.retrieval.vector import ChunkVectorStore, retrieve_vector_candidates
+
+TOP_K: Final = 6
+LIMITS: Final = OverfetchLimits(max_fetch=50)
+
+
+@dataclass(frozen=True)
+class DocumentEvidence:
+    context: AnswerContext
+    source: CanonicalSource
+
+
+async def retrieve_documents(
+    store: ChunkVectorStore,
+    source: CanonicalSource,
+    facts: Iterable[LifecycleFact],
+    question: str,
+    as_of: date,
+    *,
+    query_embedding: list[float] | None = None,
+) -> DocumentEvidence:
+    decisions = evaluate(facts, BASELINE, as_of)
+
+    async def fetch(size: int) -> RetrievalResult:
+        return await retrieve_vector_candidates(
+            store, source, question, top_k=size, query_embedding=query_embedding
+        )
+
+    found = await retrieve_eligible(
+        fetch, decisions, as_of, checkpoint=BASELINE, k=TOP_K, limits=LIMITS
+    )
+    context = build_answer_context(found.eligible, decisions, as_of, checkpoint=BASELINE)
+    return DocumentEvidence(context, source)
