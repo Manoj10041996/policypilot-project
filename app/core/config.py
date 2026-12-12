@@ -116,6 +116,27 @@ class Settings(BaseSettings):
         validation_alias="POLICYPILOT_LIGHTRAG_WORKSPACE",
     )
 
+    # Guarded case-database access (Phase 5): result-row cap and per-query time limit.
+    case_db_max_rows: int = Field(
+        100, ge=1, le=1000, validation_alias="POLICYPILOT_CASE_DB_MAX_ROWS"
+    )
+    case_db_timeout_seconds: float = Field(
+        5.0,
+        gt=0,
+        le=60,
+        allow_inf_nan=False,
+        validation_alias="POLICYPILOT_CASE_DB_TIMEOUT_SECONDS",
+    )
+
+    # Regulation APIs (eCFR, Federal Register): off unless explicitly authorized; responses are
+    # cached under the directory below (ignored runtime state).
+    allow_live_regulation_apis: bool = Field(
+        False, validation_alias="POLICYPILOT_ALLOW_LIVE_REGULATION_APIS"
+    )
+    regulation_cache_dir: Path = Field(
+        Path("artifacts/regulation_cache"), validation_alias="POLICYPILOT_REGULATION_CACHE_DIR"
+    )
+
     max_agent_steps: int = Field(8, ge=1, le=50, validation_alias="POLICYPILOT_MAX_AGENT_STEPS")
     max_retries: int = Field(2, ge=0, le=10, validation_alias="POLICYPILOT_MAX_RETRIES")
     request_timeout_seconds: float = Field(
