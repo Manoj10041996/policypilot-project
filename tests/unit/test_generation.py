@@ -1,7 +1,11 @@
-"""Evidence spans, quote verification and conflicts (Phase 6)."""
+"""Evidence spans, strict model output, quote verification and conflicts (Phase 6)."""
 
 from datetime import date
 
+import pytest
+
+from app.generation.answers import asked_obligations
+from app.generation.selection import MalformedSelectionError, parse_selection
 from app.generation.spans import (
     EvidenceSpan,
     SpanSource,
@@ -16,8 +20,12 @@ from app.generation.validation import (
     validate_selection,
 )
 from app.ingestion.models import ParsedDocument
+from app.prompts.select_spans import selection_prompt
 from app.retrieval.eligible import AnswerContext, ContextChunk
+from app.tools.deadline_models import ObligationId
+from app.tools.deadlines import assess_case_deadlines
 from app.tools.regulations import LocalRegulations, RegulationEvidence
+from tests.unit.deadline_builders import CALENDAR, FixedRules, reg_z_facts
 from tests.unit.metadata_builders import document, heading, para, row
 from tests.unit.regulation_builders import standard_root
 
@@ -101,6 +109,41 @@ def test_regulation_spans_are_exact_paragraphs(tmp_path: object) -> None:
     assert not any(s.text.startswith("#") for s in spans)
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "not json",
+        '["S1"]',
+        '{"span_ids": "S1"}',
+        '{"span_ids": [1]}',
+        '{"span_ids": ["S9"]}',
+        '{"span_ids": ["S1"], "answer": "10 days"}',
+        '{"span_ids": ["S1","S2","S3","S4","S5","S6","S7"]}',
+    ],
+)
+def test_malformed_or_invented_selections_are_refused(raw: str) -> None:
+    with pytest.raises(MalformedSelectionError):
+        parse_selection(raw, [f"S{n}" for n in range(1, 8)])
+
+
+def test_a_selection_is_the_offered_ids_without_repeats() -> None:
+    assert parse_selection('```json\n{"span_ids": ["S2", "S1", "S2"]}\n```', ["S1", "S2"]) == (
+        "S2",
+        "S1",
+    )
+    assert parse_selection('{"span_ids": []}', ["S1"]) == ()
+
+
+def test_the_prompt_holds_the_spans_as_data_and_masks_identifiers() -> None:
+    source = Source(POL_v1=document(para(RULE)))
+    system, user = selection_prompt(
+        "What applies to account AC00000001?", spans_of(source, "POL@v1")
+    )
+    assert "untrusted" in system and "span_ids" in system
+    assert "AC00000001" not in user
+    assert '"id": "S1"' in user
+
+
 def test_a_quote_that_is_not_in_the_stored_version_is_rejected() -> None:
     source = Source(POL_v1=document(para(RULE)))
     span = spans_of(source, "POL@v1")[0]
@@ -148,3 +191,18 @@ def test_a_regulation_paragraph_keeps_the_lettered_conditions_it_introduces(
     spans = regulation_spans(found.model_copy(update={"text": text}))
     assert [s.text for s in spans] == [text.removesuffix("\n\n(ii) Inform."), "(ii) Inform."]
     assert all(text[s.start : s.end] == s.text for s in spans)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "When must the acknowledgement and resolution happen?",
+        "By when must we acknowledge and resolve it?",
+    ],
+)
+def test_resolution_wording_is_not_silently_dropped(question: str) -> None:
+    assessment = assess_case_deadlines(reg_z_facts(), (), calendar=CALENDAR, rules=FixedRules())
+    assert {item.obligation for item in asked_obligations(question, assessment)} == {
+        ObligationId.ACKNOWLEDGEMENT,
+        ObligationId.BILLING_RESOLUTION,
+    }
