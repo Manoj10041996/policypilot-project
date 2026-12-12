@@ -1,8 +1,9 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-12 (Phase 5 — deterministic tools, offline: **completed locally**; commits
-`57be752`, `843e914`, `403609d` on `feat/deterministic-tools`, `--no-ff` merge `d11d308`; **not pushed, CI not
-run**; see Phase 5 below. Previous: 2026-12-11, Task 21 — evidence retrieval, graph-linked retrieval, as-of enforcement and
+Last verified: 2026-12-12 (Phase 5 — deterministic tools, offline: **completed**; commits
+`57be752`, `843e914`, `403609d` on `feat/deterministic-tools`, `--no-ff` merge `d11d308`, documentation
+`5ad3de2`; pushed; CI run 48946031232 success on `5ad3de2`; the live eCFR smoke test and the
+focused evaluations are **pending**; see Phase 5 below. Previous: 2026-12-11, Task 21 — evidence retrieval, graph-linked retrieval, as-of enforcement and
 conflict resolution, offline: **completed**; commits `ae11a95`..`99645ef` on `feat/evidence-retrieval`, `--no-ff` merge `5753cca`, pushed; CI run
 48791950197 success on `5753cca`;
 see Task 21 below. Previous: Task 20 — corpus-level ingestion orchestration, offline: **completed**; commit
@@ -42,7 +43,8 @@ code-only (no LLM) lineage and regulation links checked against the catalog (D10
 merged and pushed (`c21db11`). Task 19 (D117–D124) indexed two document versions (26 chunks) into the
 production stores as a small sample; it is completed, merged and pushed (`df364d8`, CI success).
 Phase 5 added deterministic tools under `app/tools/` (case-database access, deadline
-calculation, regulation evidence; D140–D150), merged locally; nothing calls them yet.
+calculation, regulation evidence; D140–D150), merged and pushed (CI success on `5ad3de2`);
+nothing calls them yet.
 No normalization, baseline lifecycle derivation, release application, rule table, authority
 rules, bulk corpus indexing, retrieval or answering exists yet; Task 11 (normalization and fingerprinting) awaits plan approval and is
 required before any retrieval indexing.
@@ -1088,7 +1090,7 @@ outside this task.
    (`scripts.run_evaluation` and `scripts.ask` do not exist); baseline lifecycle derivation; claim
    extraction; any further task. All documented limitations (items 58–67) are unchanged by the merge.
 
-### Phase 5 — Deterministic tools (completed locally; commits `57be752`, `843e914`, `403609d` on `feat/deterministic-tools`, `--no-ff` merge `d11d308`; not pushed)
+### Phase 5 — Deterministic tools (completed; commits `57be752`, `843e914`, `403609d` on `feat/deterministic-tools`, `--no-ff` merge `d11d308`; pushed, CI run 48946031232 success)
 
 Scope approved by the user as three slices, with corrections on SQL security, personal-data
 minimisation, Regulation E exceptions, Regulation Z billing cycles and version-specific limits, and a
@@ -1787,7 +1789,7 @@ result.
 | Commit trees | The three commits' trees equal the tested snapshot trees |
 | Local full gate (corpus present) | `scripts.check` all 4 PASS on the final code: **2380 passed, 11 skipped, 23 deselected**, 600 s |
 | Interrupted runs | A background gate was stopped by the system for low memory during the review verification; it was rerun one job at a time |
-| Not run | Any live or paid call (including the eCFR smoke test), Docker tests, the section 10 focused evaluations (commands do not exist), a full gate with the corpus on snapshots 1 and 2, Linux, CI |
+| Not run | Any live or paid call (including the eCFR smoke test), Docker tests, the section 10 focused evaluations (commands do not exist), a full gate with the corpus on snapshots 1 and 2; Linux and CI (run afterwards, see below) |
 
 ### Phase 5 post-merge verification (2026-12-12)
 
@@ -1801,7 +1803,20 @@ result.
 | Static checks on the merge diff | 28 files, +6199/−0; `git diff --check` clean; no forbidden path, key pattern or CR in committed files; `CLAUDE.md`, `pyproject.toml`, `uv.lock` unchanged |
 | Full gate on merged `main` (corpus present) | `scripts.check` all 4 PASS: **2380 passed, 11 skipped, 23 deselected**, 420 s |
 | Clean room, credential-free and cold-cache | A local clone of `main` with no `.env` or corpus, credential variables removed, its own locked environment, empty `TIKTOKEN_CACHE_DIR` and `DATA_GYM_CACHE_DIR`: all 4 PASS, **2308 passed, 83 skipped, 23 deselected**, 135 s; both caches stayed empty. It reconciles with the full gate (2308 + 83 = 2380 + 11 = 2391) |
-| Not run | Push, CI, any live, paid or Docker test, Linux |
+| Not run (at that time) | Push, CI, any live, paid or Docker test, Linux (push, CI and Linux are recorded below) |
+
+### Phase 5 push and CI (2026-12-12)
+
+| Step | Result |
+|:--|:--|
+| Push | After a fetch `origin/main` was unchanged at `2911ef7` and local `main` was 5 ahead, 0 behind; `git push origin main` without force: `2911ef7..5ad3de2` (the three feature commits, the merge `d11d308` and the documentation commit `5ad3de2`). The feature branch was not pushed |
+| CI run 48946031232 on `5ad3de2` | **Success.** Offline quality checks job: format, lint, types and tests PASS; **2318 passed, 73 skipped, 23 deselected**, 49 s of tests on Linux. It reconciles with the clean room: 2308 + 83 = 2318 + 73 = 2391 tests, the 10 Windows-only skips run on Linux. `pages-build-deployment` run 48946029944 also succeeded |
+| Pending | The live eCFR smoke test (needs approval) and the section 10 focused evaluations (`scripts.run_evaluation` does not exist) |
+
+**Phase 5 is completed.** The tools are offline and uncalled: no agent or CLI uses them yet, no live
+regulation request has been made, and the limitations in items 68–74 still apply. The documentation
+commit that records this is itself not recorded here, so no further documentation commit is needed to
+cite its own CI result.
 
 ## 6. Pending work
 
@@ -1822,7 +1837,7 @@ result.
 | **Task 20 follow-ups:** full-corpus `--all --execute` wiring (production workspace, its own ledger, `--approve-plan` check against a fresh dry run), after Task 11 and a separate budget approval above the $1.00 cap; the decision whether the 111 provisional versions (524 chunks) are indexed; a Linux-container run of the Task 20 tests | Indexing — needs a plan and approval |
 | **Task 21 follow-ups:** wiring retrieval to real lifecycle facts (baseline derivation, then releases); claim and override extraction from candidate chunks (agent task); a rule table for rule-level effective dates (item 43); a live retrieval check against the Task 19 sample workspace (two query embeddings, needs approval); a validated extraction step that produces trusted claims and overrides (D139); temporal retrieval evaluation probes for graph paths supported only by ineligible versions (item 60) | Retrieval/agent — needs a plan and approval |
 | Bulk real-corpus indexing into LightRAG with the production stores (Neo4j graph, Pinecone vectors); the future ingestion implementation must use `ainsert_custom_chunks` for document-version identities (D111) and keep `delete_llm_cache=False` unless no surviving version shares the deleted version's exact text (D112) | Indexing — needs a plan and approval; depends on Task 11. A two-version sample exists (Task 19); a changed generation configuration needs a fresh workspace (D122) |
-| **Phase 5 follow-ups:** call the tools from the agent, taking case data only through `prompt_payload`; typed aggregate queries for database questions; the live eCFR smoke test; verification of an operating calendar; push and CI; the `CLAUDE.md` section 9 starter-state text, which still says no tools exist | Agent, or on approval |
+| **Phase 5 follow-ups:** call the tools from the agent, taking case data only through `prompt_payload`; typed aggregate queries for database questions; **pending:** the live eCFR smoke test and the section 10 focused evaluations; verification of an operating calendar; the `CLAUDE.md` section 9 starter-state text, which still says no tools exist | Agent, or on approval |
 
 ## 7. Unresolved issues and risks
 
@@ -2067,7 +2082,7 @@ result.
 73. **Phase 5, live client untested against the real APIs.** A full-text response carries no date, the
     eCFR up-to-date date is not checked, and tables in live text are flattened.
 74. **Phase 5, limits of the safeguards.** Identifier masking can be defeated by crafted SQL; the plan
-    check depends on SQLite `EXPLAIN` opcodes (run on Windows only so far); `prompt_payload` binds only
+    check depends on SQLite `EXPLAIN` opcodes (its tests pass on Windows and on Linux CI); `prompt_payload` binds only
     code that calls it (a static test flags new uses of free-form SQL).
 
 ## 8. Missing implementation components
@@ -2081,7 +2096,7 @@ result.
 | Baseline lifecycle derivation and persisted eligibility (pure eligibility rules exist, D71–D80) | `app/lifecycle/`, `app/storage/` | Parsing/catalog |
 | Pinecone LightRAG adapter (implemented; verified offline and by seven live smoke tests, Task 17; merged and pushed, CI success); native Neo4j graph storage for LightRAG, with a database guard and workspace isolation (implemented and verified offline and against the live container, Task 18; merged and pushed, CI success) | `app/storage/` | Storage compatibility |
 | Indexing and retrieval; Task 19 added a two-version sample indexing path (`app/ingestion/chunking.py`, `app/ingestion/sample_indexing.py`, `app/retrieval/`, `scripts/ingest.py`; merged and pushed, CI success; no bulk indexing, no retrieval orchestration); Task 20 added offline corpus readiness (`--validate`), `--all --dry-run` planning and recoverable, failure-isolating execution of named versions (merged and pushed, CI success; full-corpus execution disabled pending Task 11, compatibility verification and budget approval); `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval; Task 21 added offline candidate retrieval, as-of enforcement and conflict resolution (`app/retrieval/models.py`, `canonical.py`, `vector.py`, `graph.py`, `eligible.py`, `conflicts.py`; merged and pushed, CI success; lifecycle decisions are injected, no real corpus wiring) | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
-| Deadline, SQL and regulation tools (implemented and verified offline, Phase 5; merged locally, not pushed; not yet called by any agent or CLI) | `app/tools/` | Tools |
+| Deadline, SQL and regulation tools (implemented and verified offline, Phase 5; merged and pushed, CI success; not yet called by any agent or CLI; live eCFR smoke test and focused evaluations pending) | `app/tools/` | Tools |
 | Agent, answer generation, citation validation | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
 | Change feed processor | `app/lifecycle/`, `scripts/apply_changes.py` | Releases |
 | Ask endpoint and ask CLI (health endpoint exists) | `app/api/`, `scripts/ask.py` | Evaluation/API |
