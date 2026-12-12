@@ -48,6 +48,8 @@ def test_defaults_need_no_credentials_or_budget() -> None:
     assert settings.neo4j_database == "neo4j"
     assert settings.lightrag_dir == Path("artifacts/lightrag")
     assert settings.lightrag_workspace == "policypilot"
+    assert settings.case_db_max_rows == 100
+    assert settings.case_db_timeout_seconds == 5
     assert settings.max_agent_steps == 8
     assert settings.max_retries == 2
     assert settings.request_timeout_seconds == 60
@@ -238,3 +240,22 @@ def test_settings_are_immutable() -> None:
     settings = load_settings(env_file=None)
     with pytest.raises(ValidationError):
         settings.max_retries = 3  # type: ignore[misc]
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("POLICYPILOT_CASE_DB_MAX_ROWS", "0"),
+        ("POLICYPILOT_CASE_DB_MAX_ROWS", "1001"),
+        ("POLICYPILOT_CASE_DB_TIMEOUT_SECONDS", "0"),
+        ("POLICYPILOT_CASE_DB_TIMEOUT_SECONDS", "61"),
+        ("POLICYPILOT_CASE_DB_TIMEOUT_SECONDS", "nan"),
+    ],
+)
+def test_case_database_limits_are_validated(
+    isolated_settings_env: Path, monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ConfigurationError) as excinfo:
+        load_settings()
+    assert name.lower() in str(excinfo.value).lower() or "case_db" in str(excinfo.value)
