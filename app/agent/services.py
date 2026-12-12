@@ -29,6 +29,11 @@ from app.retrieval.openai_models import (
     make_embedding_func,
 )
 from app.storage.catalog import VersionCatalog
+from app.storage.lightrag_stores import (
+    GraphStorageError,
+    initialize_storages,
+    prepare_neo4j_environment,
+)
 from app.tools.business_days import FederalReserveCalendar, load_federal_reserve_calendar
 from app.tools.case_db import CASE_DB_RELATIVE_PATH, CaseDatabase
 from app.tools.case_schema import INTERNAL_IDENTIFIER_PATTERN, MASK
@@ -230,6 +235,7 @@ class SettingsServices:
             from app.storage.pinecone_vector import register_pinecone_adapter
 
             register_pinecone_adapter()
+            prepare_neo4j_environment(settings)  # never leave LightRAG to guess a database
             rag = build_sample_lightrag(
                 workspace=SAMPLE_WORKSPACE,
                 working_dir=settings.lightrag_dir / SAMPLE_WORKSPACE,
@@ -237,7 +243,7 @@ class SettingsServices:
                 llm_model_func=no_chat,
                 llm_model_name="retrieval-only",
             )
-            await rag.initialize_storages()
+            await initialize_storages(rag, settings)
             try:
                 vector = [float(x) for x in (await embed.func([masked]))[0]]
                 return await retrieve_documents(
@@ -247,5 +253,7 @@ class SettingsServices:
                 await rag.finalize_storages()
         except (ConfigurationError, BudgetError):
             raise
+        except GraphStorageError as error:  # a setup problem; the message carries no secret
+            raise ConfigurationError(str(error)) from None
         except Exception as error:  # the live stores raise many types; report one, without detail
             raise ToolFailureError("the sample index could not be queried") from error

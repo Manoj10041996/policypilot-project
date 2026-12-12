@@ -5,8 +5,8 @@ fictional Harborline Bank with cited, date-aware answers. Learning project; not 
 
 **Status:** a first question-answering slice. The `ask` command answers case and deadline
 questions offline from the case database, deadline calculator and regulation snapshot.
-Regulation and document questions need paid model calls; **no paid or live run of `ask` has been
-made yet**, and document answers are limited to `CPS-SOP-211` versions 1 and 2. Change releases,
+Regulation and document questions need paid model calls; only **one live smoke test of each has
+been run**, and document answers are limited to `CPS-SOP-211` versions 1 and 2. Change releases,
 full-corpus indexing and evaluation are not implemented. OCR of the 7 scanned PDFs runs in a
 pinned Docker image and is a **restricted capability**: its accuracy targets failed, so OCR text
 only helps locate evidence and is never quoted or trusted on its own (decision D57). Progress,

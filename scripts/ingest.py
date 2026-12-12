@@ -83,6 +83,12 @@ from app.retrieval.openai_models import (
     make_embedding_func,
 )
 from app.storage.catalog import CatalogError, VersionCatalog
+from app.storage.lightrag_stores import (
+    GraphStorageError,
+    initialize_storages,
+    prepare_neo4j_environment,
+    verify_graph_database,
+)
 
 # Task 11 (normalization and fingerprinting) is mandatory before full-corpus retrieval indexing
 # (CLAUDE.md section 9). Whoever completes Task 11 flips this; nothing else enables ``--all
@@ -632,6 +638,10 @@ def _run_execute(
     # decision 2) -- the same functions the dry-run report uses.
     chat_cost(chat_model, 1, 1, prices=CHAT_PRICES)
     embedding_cost(embedding_model, 1, prices=EMBEDDING_PRICES)
+    # Before any paid call: the database is named explicitly and must exist, or LightRAG would
+    # guess one and try to create it.
+    prepare_neo4j_environment(settings)
+    verify_graph_database(settings)
 
     client = _build_real_client(settings)
     budget = RunBudget(cap=cap, spent=load_total_spent(usage_log))
@@ -699,7 +709,7 @@ def _run_execute(
                 fallback_max_output_tokens=fallback_max_output_tokens,
             ),
         )
-        await rag.initialize_storages()
+        await initialize_storages(rag, settings)
         try:
             return await _execute_plans(
                 rag,
@@ -1093,6 +1103,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         BudgetError,
         NotImplementedError,
         CatalogError,
+        GraphStorageError,
         InventoryInputError,
         OSError,
     ) as error:

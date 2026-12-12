@@ -85,7 +85,7 @@ def prepare_neo4j_environment(settings: Settings) -> None:
 
 
 def verify_graph_database(
-    settings: Settings, *, driver_factory: DriverFactory = GraphDatabase.driver
+    settings: Settings, *, driver_factory: DriverFactory | None = None
 ) -> None:
     """Connect once and confirm the configured database exists and is reachable.
 
@@ -95,7 +95,7 @@ def verify_graph_database(
     """
     password = _require_password(settings)
     timeout = min(settings.request_timeout_seconds, CONNECT_TIMEOUT_CAP_SECONDS)
-    driver = driver_factory(
+    driver = (driver_factory or GraphDatabase.driver)(
         settings.neo4j_uri,
         auth=(settings.neo4j_username, password),
         connection_timeout=timeout,
@@ -149,14 +149,14 @@ async def initialize_storages(
     rag: Any,
     settings: Settings,
     *,
-    verify: Callable[[Settings], None] = verify_graph_database,
+    verify: Callable[[Settings], None] | None = None,
 ) -> None:
     """Verify the database first, start LightRAG's stores, then confirm the actual binding.
 
     If the post-start check fails, the stores are finalized before the error propagates, so a
     fallback connection is never left open.
     """
-    verify(settings)
+    (verify or verify_graph_database)(settings)
     await rag.initialize_storages()
     try:
         assert_graph_bound(rag.chunk_entity_relation_graph, settings)

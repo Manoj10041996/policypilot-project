@@ -13,6 +13,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import neo4j
 import pytest
 
 import scripts.ingest as ingest_module
@@ -34,6 +35,14 @@ from tests.unit.lightrag_fakes import StubTokenizer
 from tests.unit.test_build_catalog import build, make_reference_root
 
 pytestmark = pytest.mark.usefixtures("isolated_settings_env")
+
+
+@pytest.fixture(autouse=True)
+def restore_neo4j_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The guard exports NEO4J_* for LightRAG; monkeypatch restores what was there before."""
+    for name in ("NEO4J_URI", "NEO4J_USERNAME", "NEO4J_PASSWORD", "NEO4J_DATABASE"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
 
 
 class _FakeUsage:
@@ -85,6 +94,14 @@ class _FakeOpenAIClient:
     def __init__(self, dimensions: int = 8) -> None:
         self.embeddings = _FakeEmbeddingsAPI(dimensions)
         self.chat = type("Chat", (), {"completions": _FakeChatAPI()})()
+
+
+class _FakeNeo4jDriver:
+    def execute_query(self, query: Any, **_: Any) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
 
 
 def _fake_build_sample_rag(
@@ -331,7 +348,17 @@ def test_execute_runs_the_real_wiring_end_to_end_through_fakes_and_is_idempotent
     monkeypatch.setattr(
         ingest_module, "_build_real_client", lambda settings: _FakeOpenAIClient(dimensions=8)
     )
-    monkeypatch.setattr(ingest_module, "_build_sample_rag", _fake_build_sample_rag)
+    # The Neo4j guard runs for real against a driver that answers; the graph store is a fake, so
+    # mark it bound to the configured database as LightRAG's Neo4j storage would be.
+    monkeypatch.setenv("NEO4J_PASSWORD", "fake-neo4j-password")
+    monkeypatch.setattr(neo4j.GraphDatabase, "driver", lambda *_, **__: _FakeNeo4jDriver())
+
+    def bound_sample_rag(**options: Any) -> Any:
+        rag = _fake_build_sample_rag(**options)
+        rag.chunk_entity_relation_graph._DATABASE = "neo4j"
+        return rag
+
+    monkeypatch.setattr(ingest_module, "_build_sample_rag", bound_sample_rag)
 
     args = [
         "--execute",

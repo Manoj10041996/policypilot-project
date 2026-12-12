@@ -1,7 +1,7 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-12 (Phase 6 — agent and answers, first slice, **offline only**: merged into
-`main` as `aa4ed5b`; post-merge checks passed; see Phase 6 below. Previous: baseline lifecycle pilot, **CPS-SOP-211 v1/v2 only**: commit
+Last verified: 2026-12-12 (Phase 6 — agent and answers, first slice: merged into `main`; one live
+smoke test of each model route passed from `2a4e95d`; see Phase 6 below. Previous: baseline lifecycle pilot, **CPS-SOP-211 v1/v2 only**: commit
 `07db1d2` on `feat/baseline-lifecycle`, `--no-ff` merge `47c4490`; offline and post-merge checks
 passed; its real-corpus test **skips in CI**; see the pilot entry below. Previous: Phase 5 — deterministic tools, offline: **completed**; commits
 `57be752`, `843e914`, `403609d` on `feat/deterministic-tools`, `--no-ff` merge `d11d308`, documentation
@@ -1161,8 +1161,8 @@ deadline (no model), or regulation | documents → select (bounded retries) → 
 | Deadline | case SQL (notice date) → deadline calculator → pinned regulation paragraph copied by code | Run offline on supplied data |
 | Case | allowlisted case fields | Run offline on supplied data |
 | Refusal | action, personal-data, aggregate and multi-case requests | Run offline |
-| Regulation | dated local text; model selects paragraphs | Fixtures with a fake model only; **no paid run** |
-| Document | eligible chunks of the Task 19 sample; model selects sentences | Fixtures with a fake model and store only; **no paid or live run**; Pinecone/Neo4j path untested |
+| Regulation | dated local text; model selects paragraphs | Fixtures with a fake model; one paid smoke test passed (below) |
+| Document | eligible chunks of the Task 19 sample; model selects sentences | Fixtures with fakes; one paid and live smoke test passed (below) |
 
 Without `--allow-paid` no paid or live call is made, whatever the settings hold.
 
@@ -1341,6 +1341,8 @@ graph retrieval; the API endpoint.
 | D159 | Deadline answers use no model: the paragraph holding the pinned rule wording is copied from the same version the periods were read from | Reproducible; works offline |
 | D160 | Conflicting periods between documents, over every offered passage, are disclosed with both quotes and refused; a "target" sentence is never compared with a rule | No authority rules yet; never recency |
 | D161 | LangSmith tracing is forced off around the workflow | LangGraph brings the client; traces would carry questions and case data out |
+| D162 | One prompt bound for both model routes (200 passages, 24,000 characters, whole passages), omissions reported, conflicts checked over all eligible passages | A silent cap dropped evidence |
+| D163 | Both entry points start LightRAG only through the Task 18 guard, with the database named explicitly | A smoke test showed LightRAG guessing and trying to create one |
 
 ## 5. Verification results
 
@@ -1920,7 +1922,7 @@ cite its own CI result.
 | Full gate on merged `main` (supplied data present) | All 4 PASS: **2547 passed, 11 skipped, 23 deselected**, 1772 s (626 s before the merge; the cause of the difference was not investigated); one known FastAPI `DeprecationWarning` |
 | Not run | 23 live and `ocr` tests; any paid or live call; focused evaluations. The push and CI result of the commit recording this are not recorded here |
 
-### Phase 6 fix — passage limit (branch `fix/passage-cap`, 2026-12-12; committed there, **not merged or pushed**)
+### Phase 6 fix — passage limit (branch `fix/passage-cap`, 2026-12-12; `--no-ff` merge `2a4e95d`; pushed, CI run 48980578679 success)
 
 Found while preparing the smoke-test plan: the model was offered at most 120 passages, silently. Six
 `CPS-SOP-211` chunks hold up to 138 (v1) or 150 (v2), so the v1 posting-target sentence could be cut
@@ -1938,6 +1940,43 @@ every eligible passage, offered or not. No six-chunk result of either version is
 | Offline suite in batches | 10 non-overlapping batches covering all 129 test files: **2554 passed, 0 failed, 11 skipped, 23 deselected** (2565 selected of 2588 collected, matching the gate); one known FastAPI `DeprecationWarning` |
 | Skipped | 9 API tests (Windows; they run on Linux CI), 1 tokenizer vocabulary not downloaded, 1 symbolic link not permitted |
 | Not run | 23 live and `ocr` tests; Linux CI; any paid or live call |
+
+### Phase 6 live smoke tests (from `2a4e95d`, 2026-12-12, user-approved)
+
+Questions written for this test (not from the public set). Each run once, no retries; live
+regulation APIs and tracing off.
+
+| | Regulation (`--as-of 2025-06-01`) | Document (`--as-of 2024-06-01`) |
+|:--|:--|:--|
+| Question | How many business days can a bank give a consumer to send written confirmation of an oral notice under 12 CFR 1005.11? | How many business days after the notice of error does Harborline's internal target give to decide and post provisional credit? |
+| Result | **Passed**: paragraph (b)(2) only, version effective 2019-04-01 (sha256 `bcd4a256e729`) | **Passed**: one citation, `CPS-SOP-211` **v1** (7th business day); v2 absent |
+| OpenAI calls (tokens in/out) | probe 13/4; selection 2523/11 | embedding 23; probe 13/4; selection 4639/11 |
+| Recorded cost (cap) | $0.002611 ($0.04) | $0.004730 ($0.07) |
+
+Both quotes were checked verbatim against their stored sources. Total recorded cost $0.007341; each
+probe also sends one request OpenAI rejects, which the ledger does not record. The document run
+opened three Pinecone namespaces; query counts and read units are not recorded by the code, no write
+was logged and the local index files were unchanged. Two single questions show the live path works;
+they say nothing about accuracy.
+
+**Found by the document run:** neither entry point used the Task 18 Neo4j guard. With
+`NEO4J_DATABASE` unset, LightRAG guessed `chunk-entity-relation`, attempted `CREATE DATABASE` (refused
+by Community Edition) and fell back to the default database. The answer did not depend on the graph.
+
+### Neo4j guard fix (branch `fix/neo4j-guard`, 2026-12-12)
+
+`scripts.ask` (document questions) and `scripts.ingest --execute` now export the configured database
+(default `neo4j`) and start LightRAG only through `initialize_storages`, which checks the database
+first and the bound database afterwards. Ingest also checks before its first paid call. A missing or
+unreachable database exits 2. Regression tests run both entry points against LightRAG's real Neo4j
+startup code and a fake server. Not run against a real server or with any paid call.
+
+| Step | Result |
+|:--|:--|
+| Red | 7 new tests failed first; a control test reproduced the guessed name, the create attempt and the fallback |
+| Format, lint, mypy | Passed |
+| Offline suite in 10 non-overlapping batches (130 test files) | **2562 passed, 0 failed, 11 skipped, 23 deselected**; one known FastAPI `DeprecationWarning` |
+| Not run | A single `scripts.check` run; live and `ocr` tests; a real Neo4j server; Linux CI; any paid call |
 
 ## 6. Pending work
 
@@ -1958,7 +1997,7 @@ every eligible passage, offered or not. No six-chunk result of either version is
 | **Task 20 follow-ups:** full-corpus `--all --execute` wiring (production workspace, its own ledger, `--approve-plan` check against a fresh dry run), after Task 11 and a separate budget approval above the $1.00 cap; the decision whether the 111 provisional versions (524 chunks) are indexed; a Linux-container run of the Task 20 tests | Indexing — needs a plan and approval |
 | **Task 21 follow-ups:** wiring retrieval to real lifecycle facts (baseline derivation, then releases); claim and override extraction from candidate chunks (agent task); a rule table for rule-level effective dates (item 43); a live retrieval check against the Task 19 sample workspace (two query embeddings, needs approval); a validated extraction step that produces trusted claims and overrides (D139); temporal retrieval evaluation probes for graph paths supported only by ineligible versions (item 60) | Retrieval/agent — needs a plan and approval |
 | Bulk real-corpus indexing into LightRAG with the production stores (Neo4j graph, Pinecone vectors); the future ingestion implementation must use `ainsert_custom_chunks` for document-version identities (D111) and keep `delete_llm_cache=False` unless no surviving version shares the deleted version's exact text (D112) | Indexing — needs a plan and approval; depends on Task 11. A two-version sample exists (Task 19); a changed generation configuration needs a fresh workspace (D122) |
-| **Phase 6 follow-ups:** paid smoke run of one regulation and one document question (needs a cost estimate and approval; Neo4j and Pinecone live); focused evaluations once the runner exists; aggregate queries; bank targets beside legal limits; the `CLAUDE.md` section 9 starter-state text | Agent, on approval |
+| **Phase 6 follow-ups:** focused evaluations once the runner exists; aggregate queries; bank targets beside legal limits; the `CLAUDE.md` section 9 starter-state text | Agent, on approval |
 | **Phase 5 follow-ups:** typed aggregate queries for database questions; **pending:** the live eCFR smoke test and the section 10 focused evaluations; verification of an operating calendar; the `CLAUDE.md` section 9 starter-state text, which still says no tools exist | Agent, or on approval |
 | **Baseline lifecycle pilot follow-ups:** the other two-version families, then families with three or more; further "Supersedes" formats (58 versions have such a row, in several styles); cross-document replacement such as `DOP-211`; persisting eligibility and wiring it into retrieval | Parsing/catalog — needs a plan and approval |
 
@@ -2225,8 +2264,16 @@ every eligible passage, offered or not. No six-chunk result of either version is
     or list item whose duty is named only in a heading or lead-in sentence.
 80. **Phase 6, rules routing is literal.** An unusual phrasing can take the wrong route or miss a
     refusal; action requests are recognised by wording only. No tool can change data either way.
-81. **Phase 6, live paths untested.** The OpenAI selector and the LightRAG/Pinecone/Neo4j query in
-    `SettingsServices` have no run or test; only their gates are tested.
+81. **Phase 6, live paths smoke-tested only.** One regulation and one document question passed (2026-12-12);
+    accuracy, refusals, retries, timeouts and failures on the live path are untested.
+82. **The budget guard's estimate is not an upper bound.** It assumes about four characters per token;
+    the document smoke test sent 4,639 input tokens against roughly 3,760 assumed. The unused output
+    allowance covered it.
+83. **Failed or timed-out OpenAI calls leave no usage record**, so `artifacts/ask/usage.jsonl` can
+    understate spend.
+84. **Known gap, left unfixed by user decision:** the live Task 19 test
+    (`tests/integration/test_task19_workspace_live.py`) still starts LightRAG without the Neo4j guard,
+    so with `NEO4J_DATABASE` unset it can guess a database name. Do not run it without setting one.
 
 ## 8. Missing implementation components
 
@@ -2240,7 +2287,7 @@ every eligible passage, offered or not. No six-chunk result of either version is
 | Pinecone LightRAG adapter (implemented; verified offline and by seven live smoke tests, Task 17; merged and pushed, CI success); native Neo4j graph storage for LightRAG, with a database guard and workspace isolation (implemented and verified offline and against the live container, Task 18; merged and pushed, CI success) | `app/storage/` | Storage compatibility |
 | Indexing and retrieval; Task 19 added a two-version sample indexing path (`app/ingestion/chunking.py`, `app/ingestion/sample_indexing.py`, `app/retrieval/`, `scripts/ingest.py`; merged and pushed, CI success; no bulk indexing, no retrieval orchestration); Task 20 added offline corpus readiness (`--validate`), `--all --dry-run` planning and recoverable, failure-isolating execution of named versions (merged and pushed, CI success; full-corpus execution disabled pending Task 11, compatibility verification and budget approval); `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval; Task 21 added offline candidate retrieval, as-of enforcement and conflict resolution (`app/retrieval/models.py`, `canonical.py`, `vector.py`, `graph.py`, `eligible.py`, `conflicts.py`; merged and pushed, CI success; lifecycle decisions are injected, no real corpus wiring) | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
 | Deadline, SQL and regulation tools (implemented and verified offline, Phase 5; merged and pushed, CI success; called by the Phase 6 workflow (merged); live eCFR smoke test and focused evaluations pending) | `app/tools/` | Tools |
-| Agent, answer generation, citation validation (Phase 6 first slice: implemented and tested offline, merged; no paid or live run) | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
+| Agent, answer generation, citation validation (Phase 6 first slice: implemented and tested offline, merged; one live smoke test per model route) | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
 | Change feed processor | `app/lifecycle/`, `scripts/apply_changes.py` | Releases |
 | Ask endpoint and ask CLI (health endpoint exists) | `app/api/`, `scripts/ask.py` | Evaluation/API |
 | Docker | `Dockerfile`, `compose.yaml`, `.dockerignore` | Storage/API |
