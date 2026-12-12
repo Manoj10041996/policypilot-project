@@ -1920,6 +1920,25 @@ cite its own CI result.
 | Full gate on merged `main` (supplied data present) | All 4 PASS: **2547 passed, 11 skipped, 23 deselected**, 1772 s (626 s before the merge; the cause of the difference was not investigated); one known FastAPI `DeprecationWarning` |
 | Not run | 23 live and `ocr` tests; any paid or live call; focused evaluations. The push and CI result of the commit recording this are not recorded here |
 
+### Phase 6 fix — passage limit (branch `fix/passage-cap`, 2026-12-12; committed there, **not merged or pushed**)
+
+Found while preparing the smoke-test plan: the model was offered at most 120 passages, silently. Six
+`CPS-SOP-211` chunks hold up to 138 (v1) or 150 (v2), so the v1 posting-target sentence could be cut
+off before the model saw it. There was also no limit by size.
+
+Now one bound (`bound_spans`) applies to both routes: at most 200 passages and 24,000 characters,
+whole passages only. The answer or refusal says how many were left out, and the conflict check reads
+every eligible passage, offered or not. No six-chunk result of either version is truncated.
+
+| Step | Result |
+|:--|:--|
+| Red | 7 new tests failed first, including one on the real v1 text (skips where the catalog is not built) |
+| Green | Format, lint and mypy passed; 189 focused tests passed (agent, generation, regression and boundary tests), then 28 (two more source scans and the cap tests again) |
+| Full gate in one run | **Not completed:** one run was stopped by Claude Code (system memory critically low), a second was stopped about 19% through pytest to switch to batches. Its format, lint and mypy steps had passed on this code |
+| Offline suite in batches | 10 non-overlapping batches covering all 129 test files: **2554 passed, 0 failed, 11 skipped, 23 deselected** (2565 selected of 2588 collected, matching the gate); one known FastAPI `DeprecationWarning` |
+| Skipped | 9 API tests (Windows; they run on Linux CI), 1 tokenizer vocabulary not downloaded, 1 symbolic link not permitted |
+| Not run | 23 live and `ocr` tests; Linux CI; any paid or live call |
+
 ## 6. Pending work
 
 | Item | When |

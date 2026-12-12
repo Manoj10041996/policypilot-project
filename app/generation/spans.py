@@ -7,7 +7,7 @@ spans are paragraphs, so a rule keeps its conditions.
 """
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from enum import StrEnum
 from typing import Final
 
@@ -18,7 +18,10 @@ from app.retrieval.canonical import CanonicalSource
 from app.retrieval.eligible import AnswerContext, ContextChunk
 from app.tools.regulations import RegulationEvidence
 
-MAX_SPANS: Final = 120
+# What one prompt may offer. Six chunks of the CPS-SOP-211 sample hold at most 150 passages
+# and about 9,200 characters.
+MAX_SPANS: Final = 200
+MAX_SPAN_CHARS: Final = 24_000  # passage text and table headers, all together
 MIN_SPAN_CHARS: Final = 15
 _SENTENCE_GAP: Final = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9(\"“])")
 _PARAGRAPH_GAP: Final = re.compile(r"\n\s*\n")
@@ -89,9 +92,22 @@ def _table_header(document: ParsedDocument, block: TextBlock) -> str:
     )
 
 
-def document_spans(
-    context: AnswerContext, source: CanonicalSource, limit: int = MAX_SPANS
-) -> tuple[EvidenceSpan, ...]:
+def bound_spans(spans: Sequence[EvidenceSpan]) -> tuple[tuple[EvidenceSpan, ...], int]:
+    """``(offered, omitted)``: in rank order, within the count and size limits.
+
+    A passage too big for the space left is skipped, not cut: a quote is whole or absent.
+    """
+    offered: list[EvidenceSpan] = []
+    size = 0
+    for span in spans:
+        length = len(span.text) + len(span.context)
+        if len(offered) < MAX_SPANS and size + length <= MAX_SPAN_CHARS:
+            offered.append(span)
+            size += length
+    return tuple(offered), len(spans) - len(offered)
+
+
+def document_spans(context: AnswerContext, source: CanonicalSource) -> tuple[EvidenceSpan, ...]:
     """Sentences of the blocks behind the eligible chunks, in chunk rank order, once each."""
     spans: list[EvidenceSpan] = []
     seen: set[tuple[str, int]] = set()
@@ -122,14 +138,10 @@ def document_spans(
                         version_key=chunk.version_key,
                     )
                 )
-                if len(spans) >= limit:
-                    return tuple(spans)
     return tuple(spans)
 
 
-def regulation_spans(
-    evidence: RegulationEvidence, limit: int = MAX_SPANS
-) -> tuple[EvidenceSpan, ...]:
+def regulation_spans(evidence: RegulationEvidence) -> tuple[EvidenceSpan, ...]:
     """The paragraphs of one regulation version (headings and source notes left out).
 
     A paragraph ending in a colon keeps the lettered conditions it introduces, so an exception is
@@ -155,5 +167,5 @@ def regulation_spans(
             end=end,
             reg_ref=evidence.reg_ref,
         )
-        for number, (start, end) in enumerate(ranges[:limit], start=1)
+        for number, (start, end) in enumerate(ranges, start=1)
     )

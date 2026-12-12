@@ -132,6 +132,9 @@ uv run --locked python -m scripts.ingest --keys $keys @options --execute  # paid
 The dry run was checked with these options. The `--execute` line has not been re-run since the
 sample was first indexed (Task 19, about $0.80 including failed attempts).
 
+The model is offered at most 200 passages and 24,000 characters; if more were eligible, the answer
+says how many were left out.
+
 A document answer is the model's choice of passages, copied word for word by code. Code rejects
 a passage about a different duty from the one asked (and, for "how long" questions, one stating
 no period), but that check cannot prove that a passage answers the question: read the quote.
