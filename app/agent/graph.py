@@ -17,6 +17,7 @@ from app.agent.plan import QueryPlan, Route, plan_question
 from app.agent.services import Services
 from app.core.dates import ResolvedAsOf, resolve_as_of
 from app.generation.answers import (
+    LeftOut,
     case_answer,
     conflict_answer,
     deadline_answer,
@@ -28,6 +29,7 @@ from app.generation.rule_quotes import SECTIONS
 from app.generation.selection import MalformedSelectionError, parse_selection
 from app.generation.spans import (
     EvidenceSpan,
+    bound_spans,
     document_spans,
     looks_like_instruction,
     regulation_spans,
@@ -47,10 +49,11 @@ class State(TypedDict, total=False):
     request: AskRequest
     plan: QueryPlan
     resolved: ResolvedAsOf
-    spans: tuple[EvidenceSpan, ...]
+    eligible: tuple[EvidenceSpan, ...]  # everything that may be quoted
+    spans: tuple[EvidenceSpan, ...]  # the part of it the model is offered
     regulations: tuple[RegulationEvidence, ...]
     source: CanonicalSource | None
-    withheld: int
+    left_out: LeftOut
     attempts: int
     selected: tuple[str, ...] | None
     response: AnswerResponse
@@ -130,15 +133,22 @@ def build_graph(services: Services, today: date) -> Any:
         }
 
     def offer(state: State, spans: tuple[EvidenceSpan, ...]) -> State:
-        offered = tuple(s for s in spans if not looks_like_instruction(s.text))
-        update: State = {"spans": offered, "withheld": len(spans) - len(offered), "attempts": 0}
+        eligible = tuple(s for s in spans if not looks_like_instruction(s.text))
+        offered, omitted = bound_spans(eligible)
+        left_out = LeftOut(withheld=len(spans) - len(eligible), omitted=omitted)
+        update: State = {
+            "eligible": eligible,
+            "spans": offered,
+            "left_out": left_out,
+            "attempts": 0,
+        }
         if not offered:
             update["response"] = no_answer(
                 RefusalReason.NOT_COVERED,
                 "No evidence eligible on that date covers this question. Document answers are "
                 "currently limited to the CPS-SOP-211 procedure.",
                 state["resolved"],
-                update["withheld"],
+                left_out,
             )
         return update
 
@@ -198,7 +208,7 @@ def build_graph(services: Services, today: date) -> Any:
         return {"selected": selected, "attempts": state["attempts"] + 1}
 
     async def validate(state: State) -> State:
-        resolved, withheld = state["resolved"], state["withheld"]
+        resolved, left_out = state["resolved"], state["left_out"]
         selected = state["selected"]
         if selected is None:
             return {
@@ -206,7 +216,7 @@ def build_graph(services: Services, today: date) -> Any:
                     RefusalReason.MISSING_EVIDENCE,
                     "The model did not return a usable choice of evidence, so nothing is shown.",
                     resolved,
-                    withheld,
+                    left_out,
                 )
             }
         by_id = {span.span_id: span for span in state["spans"]}
@@ -219,11 +229,12 @@ def build_graph(services: Services, today: date) -> Any:
                 if rejected
                 else "No passage in the eligible evidence answers this question."
             )
-            return {"response": no_answer(RefusalReason.NOT_COVERED, why, resolved, withheld)}
-        conflicts = find_conflicts(accepted, state["spans"])
+            return {"response": no_answer(RefusalReason.NOT_COVERED, why, resolved, left_out)}
+        # Over everything eligible: the prompt limit must not hide a disagreement.
+        conflicts = find_conflicts(accepted, state["eligible"])
         if conflicts:
-            return {"response": conflict_answer(conflicts, resolved, withheld)}
-        return {"response": quoted_answer(accepted, resolved, state["regulations"], withheld)}
+            return {"response": conflict_answer(conflicts, resolved, left_out)}
+        return {"response": quoted_answer(accepted, resolved, state["regulations"], left_out)}
 
     def route(state: State) -> str:
         return state["plan"].route.value

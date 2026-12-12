@@ -6,8 +6,8 @@ matching number or date is never taken as support: the right number can belong t
 duty. Eligibility on the date was applied before the span was
 built, so nothing ineligible is ever offered.
 
-Conflicts are found by code over every offered passage, not only the selected ones, so a model
-cannot hide a disagreement by choosing one side.
+Conflicts are found by code over every eligible passage, offered or not, so neither the model's
+choice nor the prompt limit can hide a disagreement.
 """
 
 import re

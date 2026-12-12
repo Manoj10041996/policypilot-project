@@ -6,6 +6,7 @@ regulation references and tool evidence.
 
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Final
 
 from app.core.dates import AsOfSource, ResolvedAsOf
@@ -265,12 +266,26 @@ def deadline_answer(
 # --- quoted evidence ----------------------------------------------------------------------------
 
 
-def _withheld_note(withheld: int) -> str:
-    if not withheld:
-        return ""
-    return (
-        f"\n\n{withheld} passage(s) that looked like instructions to the assistant were withheld."
-    )
+@dataclass(frozen=True)
+class LeftOut:
+    """Eligible passages the model never saw, and why. Never silent."""
+
+    withheld: int = 0  # looked like instructions to the assistant
+    omitted: int = 0  # beyond the prompt's count or size limit
+
+    def note(self) -> str:
+        text = ""
+        if self.withheld:
+            text += (
+                f"\n\n{self.withheld} passage(s) that looked like instructions to the assistant "
+                "were withheld."
+            )
+        if self.omitted:
+            text += (
+                f"\n\n{self.omitted} eligible passage(s) did not fit the prompt limit and were "
+                "not shown to the model, so this result may be incomplete."
+            )
+        return text
 
 
 def _citation(span: EvidenceSpan) -> Citation:
@@ -279,16 +294,16 @@ def _citation(span: EvidenceSpan) -> Citation:
 
 
 def no_answer(
-    reason: RefusalReason, message: str, resolved: ResolvedAsOf, withheld: int = 0
+    reason: RefusalReason, message: str, resolved: ResolvedAsOf, left_out: LeftOut
 ) -> AnswerResponse:
-    return refusal(reason, message + _withheld_note(withheld), resolved)
+    return refusal(reason, message + left_out.note(), resolved)
 
 
 def quoted_answer(
     spans: Sequence[EvidenceSpan],
     resolved: ResolvedAsOf,
     regulations: Sequence[RegulationEvidence],
-    withheld: int,
+    left_out: LeftOut,
 ) -> AnswerResponse:
     """The accepted passages, word for word, each under its source."""
     lines = [f"The evidence in force on {resolved.as_of} states:"]
@@ -314,12 +329,12 @@ def quoted_answer(
             RefusalReason.MISSING_EVIDENCE,
             "The supporting passage is too long to quote in full.",
             resolved,
-            withheld,
+            left_out,
         )
     if citations:
         lines.append("Procedure quotes state bank practice, not legal limits.")
     return _answered(
-        "\n\n".join(lines) + _withheld_note(withheld),
+        "\n\n".join(lines) + left_out.note(),
         resolved,
         citations=tuple(citations),
         tool_evidence=tuple(_regulation_tool(e) for e in used),
@@ -328,7 +343,7 @@ def quoted_answer(
 
 
 def conflict_answer(
-    pairs: Sequence[tuple[EvidenceSpan, EvidenceSpan]], resolved: ResolvedAsOf, withheld: int
+    pairs: Sequence[tuple[EvidenceSpan, EvidenceSpan]], resolved: ResolvedAsOf, left_out: LeftOut
 ) -> AnswerResponse:
     spans = list({span.span_id: span for pair in pairs for span in pair}.values())
     lines = [
@@ -338,7 +353,7 @@ def conflict_answer(
     ]
     return refusal(
         RefusalReason.UNRESOLVED_CONFLICT,
-        "\n\n".join(lines)[:MAX_ANSWER_CHARS] + _withheld_note(withheld),
+        "\n\n".join(lines)[:MAX_ANSWER_CHARS] + left_out.note(),
         resolved,
         citations=tuple(_citation(s) for s in spans),
     )
