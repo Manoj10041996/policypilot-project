@@ -1,6 +1,7 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-12 (baseline lifecycle pilot, **CPS-SOP-211 v1/v2 only**: commit
+Last verified: 2026-12-12 (Phase 6 — agent and answers, first slice, **offline only**, committed on
+`feat/agent-answers`, not merged or pushed; see Phase 6 below. Previous: baseline lifecycle pilot, **CPS-SOP-211 v1/v2 only**: commit
 `07db1d2` on `feat/baseline-lifecycle`, `--no-ff` merge `47c4490`; offline and post-merge checks
 passed; its real-corpus test **skips in CI**; see the pilot entry below. Previous: Phase 5 — deterministic tools, offline: **completed**; commits
 `57be752`, `843e914`, `403609d` on `feat/deterministic-tools`, `--no-ff` merge `d11d308`, documentation
@@ -45,11 +46,11 @@ code-only (no LLM) lineage and regulation links checked against the catalog (D10
 merged and pushed (`c21db11`). Task 19 (D117–D124) indexed two document versions (26 chunks) into the
 production stores as a small sample; it is completed, merged and pushed (`df364d8`, CI success).
 Phase 5 added deterministic tools under `app/tools/` (case-database access, deadline
-calculation, regulation evidence; D140–D150), merged and pushed (CI success on `5ad3de2`);
-nothing calls them yet.
+calculation, regulation evidence; D140–D150), merged and pushed (CI success on `5ad3de2`).
+Phase 6 (D155–D161, not yet merged) adds a question-answering workflow and `scripts.ask` over them.
 A baseline lifecycle pilot derives facts for one document family, CPS-SOP-211 v1/v2 (D151–D154).
 No normalization, corpus-wide lifecycle derivation, release application, rule table, authority
-rules, bulk corpus indexing, retrieval or answering exists yet; Task 11 (normalization and fingerprinting) awaits plan approval and is
+rules or bulk corpus indexing exists yet; answering is limited to the Phase 6 slice; Task 11 (normalization and fingerprinting) awaits plan approval and is
 required before any retrieval indexing.
 
 ## 2. Workspace
@@ -1144,6 +1145,36 @@ it needs the reference corpus and the OCR transcripts, neither of which CI has. 
 unit tests (`tests/unit/test_lifecycle_baseline.py`, 51 tests), one of which builds a small real catalog.
 The real dates above are therefore verified locally only.
 
+### Phase 6 — Agent and answers, first slice (five commits on `feat/agent-answers`; **not merged or pushed**)
+
+Scope approved by the user with these conditions: real document answers limited to `CPS-SOP-211`
+v1/v2; rules-based routing; LangGraph added with `uv add langgraph`; a multi-tool case-compliance
+fixture; the model selects evidence spans and code copies the quotes; matching dates and numbers is
+not proof, with a right-number/wrong-obligation regression test. Decisions D155–D161.
+
+One path, `app.agent.runtime.answer_question(AskRequest, services, today=...)`, used by
+`scripts/ask.py` and intended for the API and evaluation runner. LangGraph: plan → refuse | case |
+deadline (no model), or regulation | documents → select (bounded retries) → validate.
+
+| Route | Evidence | State |
+|:--|:--|:--|
+| Deadline | case SQL (notice date) → deadline calculator → pinned regulation paragraph copied by code | Run offline on supplied data |
+| Case | allowlisted case fields | Run offline on supplied data |
+| Refusal | action, personal-data, aggregate and multi-case requests | Run offline |
+| Regulation | dated local text; model selects paragraphs | Fixtures with a fake model only; **no paid run** |
+| Document | eligible chunks of the Task 19 sample; model selects sentences | Fixtures with a fake model and store only; **no paid or live run**; Pinecone/Neo4j path untested |
+
+Without `--allow-paid` no paid or live call is made, whatever the settings hold.
+
+**Defects found by running the supplied data and fixed test-first:** deadline notes were truncated
+mid-sentence; "deadlines" (plural) routed to the plain case lookup; a Regulation E quote ended at
+"if:" without its (A)/(B) exceptions; "resolution" silently dropped the billing-resolution step,
+with nothing saying a step had been left out.
+
+**Not done:** focused evaluations (`scripts.run_evaluation` does not exist); paid and live smoke
+runs; aggregate database questions; bank targets combined with legal limits; authority resolution;
+graph retrieval; the API endpoint; CI (nothing is pushed).
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -1303,6 +1334,13 @@ The real dates above are therefore verified locally only.
 | D152 | A version ends by supersession only on the successor's Document Control "Supersedes" row of the form `<DOC-ID> v<N>[.0] dated YYYY-MM-DD`, with the date equal to the predecessor's start and the successor's start established. Version numbers, status labels, "Replaces" rows and modification dates are never used | User condition; D75 |
 | D153 | An end is open only if registry and document both say active, every other version has a stated end, and the whole baseline holds no unresolved statement, unresolved or unread file, or registry row without a version | User condition; D73 |
 | D154 | Any other statement naming the document with an end word leaves every version's end unknown, with two recorded exceptions: a negated verb, and a plain transitive verb whose stated object is something else. Both were added by the implementation to handle three real sentences (`OB-2025-07`, `CPS-SOP-216`, `CT-2025-02`) and reported to the user before the merge | Narrow, mechanical, auditable in the findings |
+| D155 | Routing is rules-only and fixed from the question before anything is read, so retrieved text and model output cannot choose a tool | User decision; free and testable |
+| D156 | The model returns only ids of offered passages and writes no prose; code copies every quote | User condition; no paraphrased claim exists to be unsupported |
+| D157 | A passage must be about the obligation asked (closed vocabulary, `app/generation/relevance.py`), and a "how long" question needs a passage stating a period; a matching number is never support | User condition; necessary checks, not proof |
+| D158 | Paid and live calls need `--allow-paid` in addition to keys and a budget | A configured `.env` must not spend money on an ordinary question |
+| D159 | Deadline answers use no model: the paragraph holding the pinned rule wording is copied from the same version the periods were read from | Reproducible; works offline |
+| D160 | Conflicting periods between documents, over every offered passage, are disclosed with both quotes and refused; a "target" sentence is never compared with a rule | No authority rules yet; never recency |
+| D161 | LangSmith tracing is forced off around the workflow | LangGraph brings the client; traces would carry questions and case data out |
 
 ## 5. Verification results
 
@@ -1860,6 +1898,17 @@ cite its own CI result.
 | Clean room (no `.env`, corpus or credential variables; own locked environment) | All 4 PASS: **2359 passed, 97 skipped, 23 deselected**, 94 s; tiktoken caches stayed empty. 2359 + 97 = 2445 + 11 |
 | Not run | Any live, paid or Docker test; the section 10 focused evaluations. The push and CI result of the commit recording this are not recorded here (user decision: no follow-up commit) |
 
+### Phase 6 (local verification before commit, on `feat/agent-answers`, 2026-12-12)
+
+| Step | Result |
+|:--|:--|
+| Red/green | New tests were written first; the obligation regression tests were also shown to fail with the check removed |
+| First full gate | Format, lint and types passed; pytest was **stopped about 19% through** by Claude Code because system memory was critically low (not a test failure) |
+| Full gate, second run (supplied data present) | All 4 PASS: **2547 passed, 11 skipped, 23 deselected**, 626 s; one known FastAPI `DeprecationWarning` |
+| Skipped | 9 API tests (Windows; they run on Linux CI), 1 tokenizer vocabulary not downloaded, 1 symbolic link not permitted |
+| Offline `ask` on supplied data | Case, deadline, explicit `--as-of`, unknown case, not-covered and action-request questions answered or refused; regulation and document questions stop at `--allow-paid` |
+| Not run | 23 live and `ocr` tests; any paid or live call; Linux CI; a clean-room run without `.env` and corpus; focused evaluations |
+
 ## 6. Pending work
 
 | Item | When |
@@ -1879,7 +1928,8 @@ cite its own CI result.
 | **Task 20 follow-ups:** full-corpus `--all --execute` wiring (production workspace, its own ledger, `--approve-plan` check against a fresh dry run), after Task 11 and a separate budget approval above the $1.00 cap; the decision whether the 111 provisional versions (524 chunks) are indexed; a Linux-container run of the Task 20 tests | Indexing — needs a plan and approval |
 | **Task 21 follow-ups:** wiring retrieval to real lifecycle facts (baseline derivation, then releases); claim and override extraction from candidate chunks (agent task); a rule table for rule-level effective dates (item 43); a live retrieval check against the Task 19 sample workspace (two query embeddings, needs approval); a validated extraction step that produces trusted claims and overrides (D139); temporal retrieval evaluation probes for graph paths supported only by ineligible versions (item 60) | Retrieval/agent — needs a plan and approval |
 | Bulk real-corpus indexing into LightRAG with the production stores (Neo4j graph, Pinecone vectors); the future ingestion implementation must use `ainsert_custom_chunks` for document-version identities (D111) and keep `delete_llm_cache=False` unless no surviving version shares the deleted version's exact text (D112) | Indexing — needs a plan and approval; depends on Task 11. A two-version sample exists (Task 19); a changed generation configuration needs a fresh workspace (D122) |
-| **Phase 5 follow-ups:** call the tools from the agent, taking case data only through `prompt_payload`; typed aggregate queries for database questions; **pending:** the live eCFR smoke test and the section 10 focused evaluations; verification of an operating calendar; the `CLAUDE.md` section 9 starter-state text, which still says no tools exist | Agent, or on approval |
+| **Phase 6 follow-ups:** merge and push (user approval); paid smoke run of one regulation and one document question (needs a cost estimate and approval; Neo4j and Pinecone live); focused evaluations once the runner exists; aggregate queries; bank targets beside legal limits; the `CLAUDE.md` section 9 starter-state text | Agent, on approval |
+| **Phase 5 follow-ups:** typed aggregate queries for database questions; **pending:** the live eCFR smoke test and the section 10 focused evaluations; verification of an operating calendar; the `CLAUDE.md` section 9 starter-state text, which still says no tools exist | Agent, or on approval |
 | **Baseline lifecycle pilot follow-ups:** the other two-version families, then families with three or more; further "Supersedes" formats (58 versions have such a row, in several styles); cross-document replacement such as `DOP-211`; persisting eligibility and wiring it into retrieval | Parsing/catalog — needs a plan and approval |
 
 ## 7. Unresolved issues and risks
@@ -2137,6 +2187,17 @@ cite its own CI result.
 77. **Lifecycle pilot, verified locally only.** The real-corpus test skips in CI, and the open end
     depends on the OCR transcripts being present (unread scans withhold it).
 
+78. **Phase 6, the relevance filter is not proof.** It blocks known different duties and, for "how
+    long" questions, passages with no period. Within one topic it stays broad: on `CPS-SOP-211` v2,
+    32 of 241 sentences pass for "post provisional credit", including a metadata row. The model
+    chooses among them and nothing verifies that its choice answers the question.
+79. **Phase 6, the filter can refuse a right passage** that words a duty differently, or a table row
+    or list item whose duty is named only in a heading or lead-in sentence.
+80. **Phase 6, rules routing is literal.** An unusual phrasing can take the wrong route or miss a
+    refusal; action requests are recognised by wording only. No tool can change data either way.
+81. **Phase 6, live paths untested.** The OpenAI selector and the LightRAG/Pinecone/Neo4j query in
+    `SettingsServices` have no run or test; only their gates are tested.
+
 ## 8. Missing implementation components
 
 | Component | Target | Phase |
@@ -2148,8 +2209,8 @@ cite its own CI result.
 | Baseline lifecycle derivation (pilot only: CPS-SOP-211 v1/v2, D151–D154) and persisted eligibility (pure eligibility rules exist, D71–D80) | `app/lifecycle/`, `app/storage/` | Parsing/catalog |
 | Pinecone LightRAG adapter (implemented; verified offline and by seven live smoke tests, Task 17; merged and pushed, CI success); native Neo4j graph storage for LightRAG, with a database guard and workspace isolation (implemented and verified offline and against the live container, Task 18; merged and pushed, CI success) | `app/storage/` | Storage compatibility |
 | Indexing and retrieval; Task 19 added a two-version sample indexing path (`app/ingestion/chunking.py`, `app/ingestion/sample_indexing.py`, `app/retrieval/`, `scripts/ingest.py`; merged and pushed, CI success; no bulk indexing, no retrieval orchestration); Task 20 added offline corpus readiness (`--validate`), `--all --dry-run` planning and recoverable, failure-isolating execution of named versions (merged and pushed, CI success; full-corpus execution disabled pending Task 11, compatibility verification and budget approval); `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval; Task 21 added offline candidate retrieval, as-of enforcement and conflict resolution (`app/retrieval/models.py`, `canonical.py`, `vector.py`, `graph.py`, `eligible.py`, `conflicts.py`; merged and pushed, CI success; lifecycle decisions are injected, no real corpus wiring) | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
-| Deadline, SQL and regulation tools (implemented and verified offline, Phase 5; merged and pushed, CI success; not yet called by any agent or CLI; live eCFR smoke test and focused evaluations pending) | `app/tools/` | Tools |
-| Agent, answer generation, citation validation | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
+| Deadline, SQL and regulation tools (implemented and verified offline, Phase 5; merged and pushed, CI success; called by the Phase 6 workflow, not yet merged; live eCFR smoke test and focused evaluations pending) | `app/tools/` | Tools |
+| Agent, answer generation, citation validation (Phase 6 first slice: implemented and tested offline, not yet merged; no paid or live run) | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
 | Change feed processor | `app/lifecycle/`, `scripts/apply_changes.py` | Releases |
 | Ask endpoint and ask CLI (health endpoint exists) | `app/api/`, `scripts/ask.py` | Evaluation/API |
 | Docker | `Dockerfile`, `compose.yaml`, `.dockerignore` | Storage/API |
