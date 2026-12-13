@@ -13,7 +13,7 @@ WORKDIR /opt/project
 COPY pyproject.toml uv.lock .python-version README.md ./
 COPY app ./app
 COPY scripts ./scripts
-RUN uv sync --locked --no-dev
+RUN uv sync --locked --no-dev --group local
 # LightRAG's tokenizer vocabulary is fetched now, so the running container needs no download.
 ENV TIKTOKEN_CACHE_DIR=/opt/tiktoken
 RUN .venv/bin/python -c "from lightrag.utils import TiktokenTokenizer; TiktokenTokenizer('gpt-4o-mini')"

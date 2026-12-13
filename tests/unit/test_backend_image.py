@@ -1,6 +1,7 @@
 """Static contract for the backend image and its Compose service. Reads files only."""
 
 import re
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -53,3 +54,28 @@ def test_credentials_come_from_the_environment_and_are_never_written_here() -> N
     for name, value in BACKEND["environment"].items():
         assert not re.search(r"(?i)key|password", name) or str(value).startswith("${"), name
     assert BACKEND["env_file"] == [{"path": ".env", "required": False}]
+
+
+def test_linux_gets_the_cpu_build_of_torch_and_windows_the_gpu_build() -> None:
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    sources = {s["marker"]: s["index"] for s in project["tool"]["uv"]["sources"]["torch"]}
+    assert sources == {
+        "sys_platform == 'win32'": "pytorch-cu128",
+        "sys_platform == 'linux'": "pytorch-cpu",
+    }
+    assert all(index["explicit"] for index in project["tool"]["uv"]["index"])
+
+
+def test_the_image_can_embed_questions_without_downloading_anything() -> None:
+    assert "uv sync --locked --no-dev --group local" in INSTRUCTIONS
+    environment = BACKEND["environment"]
+    assert environment["HF_HUB_OFFLINE"] == "1" and environment["HF_HOME"] == "/models"
+    assert environment["HF_MODULES_CACHE"].startswith("/tmp/")  # the only writable place
+    assert any(str(v).endswith(":/models:ro") for v in BACKEND["volumes"])
+
+
+def test_the_local_model_server_is_the_host_machine_only() -> None:
+    assert BACKEND["environment"]["POLICYPILOT_OLLAMA_URL"] == (
+        "http://host.docker.internal:11434"
+    )
+    assert BACKEND["extra_hosts"] == ["host.docker.internal:host-gateway"]

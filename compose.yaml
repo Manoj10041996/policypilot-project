@@ -85,12 +85,20 @@ services:
     volumes:
       - ./p1-policypilot:/reference:ro
       - ./artifacts:/opt/project/artifacts
+      # The pinned embedding model, downloaded on the host; read only, never fetched here.
+      - ${HF_HOME:-${USERPROFILE:-~}/.cache/huggingface}:/models:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     env_file:
       - path: .env
         required: false
     environment:
       POLICYPILOT_REFERENCE_ROOT: /reference
       NEO4J_URI: bolt://neo4j:7687
+      POLICYPILOT_OLLAMA_URL: http://host.docker.internal:11434
+      HF_HOME: /models
+      HF_HUB_OFFLINE: "1"
+      HF_MODULES_CACHE: /tmp/hf_modules
     healthcheck:
       test:
         - CMD

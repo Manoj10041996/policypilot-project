@@ -348,6 +348,37 @@ uv run --locked python -m scripts.ingest @options --release 1 --execute --approv
 
 Then set `POLICYPILOT_RELEASE=1` to answer from that state (0 is the baseline).
 
+### Local models (no paid indexing)
+
+Embeddings come from Stella (pinned revision) and graph extraction from a local Ollama model, so
+indexing costs nothing. It needs the optional packages, Ollama, and a Pinecone index bound to the
+Stella model (`policypilot-stella`, 1024 dimensions, cosine):
+
+```powershell
+uv sync --locked --group local
+ollama pull qwen3.5:4b
+ollama create policypilot-extract -f docker/ollama/Modelfile
+ollama create policypilot-select -f docker/ollama/Modelfile.select
+
+$env:PINECONE_INDEX_NAME = "policypilot-stella"
+$env:CORPUS_INDEXING_EXECUTE = "corpuslocal"
+$local = "--all", "--include-provisional", "--workspace", "corpuslocal",
+  "--embedding-model", "stella_en_400M_v5-ffeb2b7", "--embedding-dim", "1024",
+  "--extraction", "local", "--extract-family", "OB", "--extract-family", "MEMO",
+  "--extract-family", "POL", "--extract-family", "CPS-SOP", "--extract-chunk-limit", "900"
+uv run --locked python -m scripts.ingest @local --dry-run              # prints plan_hash
+uv run --locked python -m scripts.ingest @local --execute --approve-plan <plan_hash>
+uv run --locked python -m scripts.build_graph --workspace corpuslocal --execute
+```
+
+Every version is searchable; only the listed families (up to the chunk limit, about eight hours
+on a 6 GB GPU) also get model-extracted entities. The graph built by `scripts.build_graph` covers
+all versions from catalog facts and literal text. After a release is applied, add `--release N`
+to both commands. Then answer from it with `POLICYPILOT_DOCUMENT_INDEX=corpuslocal`.
+
+`POLICYPILOT_SELECTOR=local` chooses passages with the local model instead of the paid one;
+`scripts.compare_selectors` compares the two on ten development questions.
+
 ### Text normalization and fingerprints
 
 The extracted text is the authoritative evidence: retrieval, embeddings and citations use it
