@@ -300,11 +300,39 @@ selects the confirmed, indexable versions (provisional identities only with
 `--include-provisional`) and prints chunk counts, the adaptive worst-case cost, an empirical
 cost reference from the Task 19 ledger, and a plan hash. Neither command makes a network or model
 call. `--all` also refuses a report that is missing, older than the current rules or no longer
-matching the catalog. Full-corpus `--all --execute` is still refused: its wiring is not built, and
-a run needs a separate budget approval.
+matching the catalog. Full-corpus execution is described below; **it has never been run**.
 Indexing named versions (`--keys ... --execute`) is the Task 19 path; it now journals each
 version, isolates document-specific failures and never retries a failed version without
 `--retry-failed`.
+
+### Full-corpus indexing (paid and live; never run)
+
+Writes approved versions into a new workspace in Pinecone, Neo4j and JSON storage. It needs the
+readiness report, the Neo4j container, the Pinecone index, `OPENAI_API_KEY`, `PINECONE_API_KEY`,
+`NEO4J_PASSWORD` and `POLICYPILOT_MAX_RUN_COST_USD`. Set the budget **before** the dry run: it is
+part of the plan hash.
+
+```powershell
+$options = "--all", "--include-provisional", "--workspace", "corpusv1",
+  "--max-output-tokens", "3000", "--reasoning-effort", "none",
+  "--fallback-max-output-tokens", "6000", "--max-retries", "0"
+
+uv run --locked python -m scripts.ingest @options --dry-run --max-versions 25   # free; prints plan_hash
+$env:CORPUS_INDEXING_EXECUTE = "corpusv1"
+uv run --locked python -m scripts.ingest @options --execute --max-versions 25 --approve-plan <plan_hash>   # paid pilot
+```
+
+For the full run, raise the budget if needed, dry-run again without `--max-versions` and approve
+the new hash. The same workspace continues: indexed versions are skipped. Run the same command
+again after a budget stop or an interruption; versions that failed for another reason need
+`--retry-failed`. A changed budget or configuration needs a new dry run and approval.
+
+- **Spending:** every request is reserved in `artifacts/ingest/<workspace>/usage.jsonl` before it
+  is sent, assuming one token per byte of input and the whole output allowance, so the cap holds
+  for requests in flight and after a crash. A failed or cancelled request stays counted. The cap
+  is computed at the local price table and excludes Pinecone charges; it is not a provider limit.
+- **Workspaces:** sample (`task19...`) and smoke-test names are refused, as is a workspace that
+  already holds other data.
 
 ### Text normalization and fingerprints
 

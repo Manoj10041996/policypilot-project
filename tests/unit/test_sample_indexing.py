@@ -796,6 +796,13 @@ def test_plan_hash_is_stable_and_ignores_selection_order() -> None:
     assert len(compute_plan_hash(**_PLAN_INPUTS)) == 64
 
 
+def test_the_plan_hash_binds_the_options() -> None:
+    base = {**_PLAN_INPUTS, "options": {"include_provisional": False, "budget_cap_usd": "3"}}
+    for name, value in (("include_provisional", True), ("budget_cap_usd", "50")):
+        changed = {**base, "options": {**base["options"], name: value}}
+        assert compute_plan_hash(**changed) != compute_plan_hash(**base)
+
+
 @pytest.mark.parametrize(
     ("field", "changed"),
     [

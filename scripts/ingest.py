@@ -12,9 +12,15 @@ baseline, reports unsupported, failed, empty, OCR-only and parsed files separate
 readiness report ``--all`` depends on. ``--all --dry-run`` selects every confirmed, indexable
 version (provisional identities only with ``--include-provisional``) and prints the chunk counts,
 the adaptive worst-case cost, an empirical reference from the Task 19 ledger and a plan hash that
-binds the selection, the full extraction configuration, the parser preflight, the catalog baseline
-and the workspace. ``--all --execute`` is refused: full-corpus indexing needs Task 11
-(normalization and fingerprinting) and a separate compatibility and budget approval.
+binds the selected versions and their text hashes, the eligibility options, the model and extraction
+configuration, the parser preflight, the catalog baseline, the workspace, index and database names
+and the run budget. ``--max-versions N`` limits both to the first N versions (a pilot).
+
+``--all --execute`` indexes an approved plan into a workspace of its own. It needs
+``--approve-plan``, ``--workspace``, ``CORPUS_INDEXING_EXECUTE=<workspace>`` and a run budget, and
+keeps its ledger, manifest, journal and report under ``artifacts/ingest/<workspace>``. Every
+request is reserved on disk before it is sent. Run it again to continue: indexed versions are
+skipped, and versions stopped by the budget or an interruption are resumed.
 
 ``--dry-run`` (the default) reads the real catalog (read-only) and reports chunk counts and a
 cost estimate; it makes no network call and needs no credential. ``--check-availability`` makes
@@ -25,8 +31,7 @@ Neo4j graph) -- always running its own fresh availability probe first, counted a
 cumulative usage log. Both real-call modes refuse to run without the execution gate (a
 non-``POLICYPILOT``-prefixed environment variable, so the strict settings loader never rejects
 it), a configured ``POLICYPILOT_MAX_RUN_COST_USD``, and a verified price for the chosen model.
-Full-corpus indexing is out of scope: every key must be named explicitly; there is no "index
-everything" default.
+There is no "index everything" default: ``--keys`` names versions, ``--all`` needs an approval.
 
 Exit codes: 0 success; 1 an execute run finished with failed or unattempted versions, or
 ``--validate`` found a problem (report written); 2 unusable input, configuration, a refused
@@ -36,17 +41,24 @@ command or a budget stop; 3 an execute run stopped on a storage error or an unkn
 import argparse
 import asyncio
 import contextlib
+import inspect
 import json
 import os
 import sys
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from decimal import Decimal
+from importlib.metadata import version as distribution_version
 from pathlib import Path
 from typing import Any, Final
 
-from app.core.config import ConfigurationError, Settings, load_settings
+from app.core.config import (
+    LIGHTRAG_WORKSPACE_PATTERN,
+    ConfigurationError,
+    Settings,
+    load_settings,
+)
 from app.ingestion.catalog_build import (
     VersionClass,
     catalog_baseline_digests,
@@ -74,6 +86,7 @@ from app.retrieval.openai_models import (
     BudgetError,
     BudgetUnknownError,
     RunBudget,
+    VersionKeys,
     approved_chunk_text,
     chat_cost,
     check_chat_availability,
@@ -98,6 +111,11 @@ from app.storage.lightrag_stores import (
 NORMALIZATION_READY: bool = True
 EXECUTION_GATE = "SAMPLE_INDEXING_EXECUTE"
 EXECUTION_GATE_VALUE = "task19"
+# Full-corpus execution has its own switch, set to the workspace being written, and keeps its own
+# ledger, manifest, journal and report under DEFAULT_INGEST_DIR/<workspace>.
+CORPUS_GATE: Final = "CORPUS_INDEXING_EXECUTE"
+CORPUS_MARKER: Final = "workspace.json"
+RESERVED_WORKSPACES: Final = ("task19", "smoke")  # the two-version sample and live smoke tests
 DEFAULT_WORKSPACE = "task19sample"
 DEFAULT_TARGET_CHARS = 1500
 DEFAULT_OVERLAP_CHARS = 150
@@ -551,6 +569,8 @@ async def _execute_plans(
     journal_path: Path | None = None,
     report_path: Path | None = None,
     run_id: str | None = None,
+    resume_interrupted: bool = False,
+    on_version: Callable[[str], None] | None = None,
 ) -> IndexRunResult:
     """Index every plan idempotently (``index_versions``) against an already-initialized ``rag``.
 
@@ -568,6 +588,8 @@ async def _execute_plans(
         run_id=run_id or uuid.uuid4().hex,
         allow_reindex=allow_reindex,
         retry_failed=retry_failed,
+        resume_interrupted=resume_interrupted,
+        on_version=on_version,
     )
 
 
@@ -633,8 +655,14 @@ def _run_execute(
     retry_failed: bool = False,
     journal_path: Path | None = None,
     report_path: Path | None = None,
+    corpus_state: Path | None = None,
+    plan_hash: str | None = None,
 ) -> tuple[dict[str, Any], IndexRunResult]:
-    _check_execution_gate()
+    """With ``corpus_state`` this is a full-corpus run: the strict budget, automatic resume of
+    interrupted versions, per-version usage and the workspace marker."""
+    corpus = corpus_state is not None
+    if not corpus:
+        _check_execution_gate()
     cap = settings.require_run_budget()  # raises BudgetNotConfiguredError if unset
     # Refuses here, before anything else, if either model has no verified price (Task 19
     # decision 2) -- the same functions the dry-run report uses.
@@ -648,6 +676,16 @@ def _run_execute(
     client = _build_real_client(settings)
     budget = RunBudget(cap=cap, spent=load_total_spent(usage_log))
 
+    current: list[str] = []  # the version being indexed, for usage attribution
+
+    def announce(key: str) -> None:
+        current[:] = [key]
+
+    version_keys: VersionKeys = (lambda: tuple(current)) if corpus else tuple(keys)
+    if corpus_state is not None and not (corpus_state / CORPUS_MARKER).is_file():
+        marker = {"workspace": workspace, "plan_hash": plan_hash}
+        write_text_atomically(corpus_state / CORPUS_MARKER, json.dumps(marker, sort_keys=True))
+
     async def run() -> IndexRunResult:
         # A fresh, successful availability probe is a precondition of every real run, not a
         # step a caller could forget: it is never skipped, and it is counted against the same
@@ -660,6 +698,7 @@ def _run_execute(
             budget=budget,
             timeout=settings.request_timeout_seconds,
             usage_log=usage_log,
+            strict=corpus,
         )
         plans = _load_plans(
             keys,
@@ -682,7 +721,8 @@ def _run_execute(
             max_retries=max_retries,
             timeout=settings.request_timeout_seconds,
             usage_log=usage_log,
-            version_keys=tuple(keys),
+            version_keys=version_keys,
+            strict=corpus,
         )
         chat_func = make_chat_func(
             client,
@@ -692,7 +732,8 @@ def _run_execute(
             timeout=settings.request_timeout_seconds,
             max_output_tokens=max_output_tokens,
             usage_log=usage_log,
-            version_keys=tuple(keys),
+            version_keys=version_keys,
+            strict=corpus,
             output_token_param=availability.output_token_param,
             reasoning_effort=reasoning_effort,
             fallback_max_output_tokens=fallback_max_output_tokens,
@@ -721,6 +762,8 @@ def _run_execute(
                 retry_failed=retry_failed,
                 journal_path=journal_path,
                 report_path=report_path,
+                resume_interrupted=corpus,
+                on_version=announce,
             )
         finally:
             await rag.finalize_storages()
@@ -799,7 +842,8 @@ def _all_plan(
     """The full-corpus dry-run report and its plan hash (selection, configuration, preflight,
     catalog baseline and workspace). Offline: reads the catalog and the readiness report."""
     readiness = _load_readiness(args.readiness_path, catalog_path)
-    keys = select_versions(catalog_path, include_provisional=args.include_provisional)
+    selected = select_versions(catalog_path, include_provisional=args.include_provisional)
+    keys = selected if args.max_versions is None else selected[: args.max_versions]
     workspace = args.workspace or settings.lightrag_workspace
     cap = settings.max_run_cost_usd or Decimal("0.50")
     report = build_dry_run_report(
@@ -830,7 +874,23 @@ def _all_plan(
         if args.include_provisional
         else by_class.get(VersionClass.INDEXABLE_PROVISIONAL.value, 0),
     }
+    if args.max_versions is not None:
+        report["selection"]["max_versions"] = args.max_versions
+        report["selection"]["versions_before_limit"] = len(selected)
     baseline = readiness["baseline"]
+    cap_setting = settings.max_run_cost_usd
+    builder = inspect.signature(build_sample_lightrag).parameters
+    options = {
+        "include_provisional": args.include_provisional,
+        "max_versions": args.max_versions,
+        "budget_cap_usd": None if cap_setting is None else str(cap_setting),
+        "pinecone_index": settings.pinecone_index_name,
+        "neo4j_database": settings.neo4j_database,
+        "lightrag_version": distribution_version("lightrag-hku"),
+        "entity_extract_max_gleaning": builder["entity_extract_max_gleaning"].default,
+        "cosine_threshold": builder["cosine_threshold"].default,
+    }
+    report["approval"] = options
     plan_hash = compute_plan_hash(
         selection={p["version_key"]: p["canonical_sha256"] for p in per_version},
         chunk_config=chunk_config,
@@ -847,9 +907,59 @@ def _all_plan(
         catalog_input_digest=baseline["catalog_input_digest"],
         catalog_plan_digest=baseline["catalog_plan_digest"],
         workspace=workspace,
+        options=options,
     )
     report["plan_hash"] = plan_hash
     return report, plan_hash
+
+
+def _selected_keys(args: argparse.Namespace, catalog_path: Path) -> tuple[str, ...]:
+    keys = select_versions(catalog_path, include_provisional=args.include_provisional)
+    return keys if args.max_versions is None else keys[: args.max_versions]
+
+
+def _corpus_state(args: argparse.Namespace, settings: Settings) -> Path:
+    """The state folder of a full-corpus run, refused unless its workspace is its own."""
+    workspace: str | None = args.workspace
+    if workspace is None:
+        raise ConfigurationError("--all --execute needs an explicit --workspace")
+    if not LIGHTRAG_WORKSPACE_PATTERN.fullmatch(workspace):
+        raise ConfigurationError(
+            "a workspace name is lowercase letters, digits or underscores, starting with a letter"
+        )
+    if workspace.startswith(RESERVED_WORKSPACES):
+        raise ConfigurationError(
+            f"{workspace!r} is reserved for the sample index and smoke tests; choose a new one"
+        )
+    overridden = [
+        flag
+        for flag, value, default in (
+            ("--usage-log", args.usage_log, DEFAULT_USAGE_LOG),
+            ("--manifest-path", args.manifest_path, DEFAULT_MANIFEST_PATH),
+            ("--journal-path", args.journal_path, None),
+            ("--report-path", args.report_path, None),
+            ("--allow-reindex", args.allow_reindex, False),
+        )
+        if value != default
+    ]
+    if overridden:
+        raise ConfigurationError(
+            f"{', '.join(overridden)}: a full-corpus run keeps its own ledger and records under "
+            f"{DEFAULT_INGEST_DIR.as_posix()}/<workspace> and never rebuilds in place"
+        )
+    state = DEFAULT_INGEST_DIR / workspace
+    if not (state / CORPUS_MARKER).is_file() and (settings.lightrag_dir / workspace).exists():
+        raise ConfigurationError(
+            f"workspace {workspace!r} already holds data that no full-corpus run made; "
+            "choose a new one"
+        )
+    if os.environ.get(CORPUS_GATE) != workspace:
+        raise ConfigurationError(
+            f"{CORPUS_GATE}={workspace} must be set in the environment to execute (never in a "
+            "committed file); refusing"
+        )
+    settings.require_run_budget()
+    return state
 
 
 def _run_validate(args: argparse.Namespace, settings: Settings, chunk_config: ChunkConfig) -> int:
@@ -887,8 +997,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--all",
         action="store_true",
         default=False,
-        help="every confirmed, indexable version in the catalog (--dry-run only: full-corpus "
-        "--execute is refused until Task 11 and a separate budget approval)",
+        help="every confirmed, indexable version in the catalog; --execute also needs a new "
+        f"--workspace, {CORPUS_GATE}, a budget and --approve-plan",
     )
     parser.add_argument(
         "--include-provisional",
@@ -896,6 +1006,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=False,
         help="with --all: also select versions whose identity rests on a single source; they "
         "are excluded by default and need review (ingestion rules section 4)",
+    )
+    parser.add_argument(
+        "--max-versions",
+        type=int,
+        default=None,
+        help="with --all: only the first N selected versions (a pilot); part of the plan hash, so "
+        "the full run needs its own approval and then continues from the pilot",
     )
     parser.add_argument(
         "--workspace",
@@ -1006,6 +1123,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         settings = load_settings()
         if args.include_provisional and not args.all:
             raise ConfigurationError("--include-provisional is only meaningful with --all")
+        if args.max_versions is not None and (not args.all or args.max_versions < 1):
+            raise ConfigurationError("--max-versions needs --all and a number of at least 1")
         if args.all and args.execute and not NORMALIZATION_READY:
             raise ConfigurationError(
                 "full-corpus --execute is blocked: the Task 11 normalization gate is closed, and "
@@ -1049,6 +1168,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             known_large_chunks.append((key, int(index_text)))
 
         if args.all:
+            # Everything that can be refused without reading the catalog is refused first.
+            state = _corpus_state(args, settings) if args.execute else None
             report, plan_hash = _all_plan(
                 args,
                 settings,
@@ -1067,17 +1188,50 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if args.approve_plan != plan_hash:
                     raise ConfigurationError(
                         "--approve-plan does not match the current plan (the selection, the "
-                        "configuration, the parser preflight, the catalog baseline or the "
-                        "workspace changed); review a fresh --all --dry-run"
+                        "configuration, the budget, the parser preflight, the catalog baseline "
+                        "or the workspace changed); review a fresh --all --dry-run"
                     )
-                raise NotImplementedError(
-                    "full-corpus execution is not enabled in this task; it needs its own "
-                    "approved increment"
+                assert state is not None
+                keys = _selected_keys(args, catalog_path)
+                execute_result, run_result = _run_execute(
+                    settings,
+                    keys,
+                    catalog_path=catalog_path,
+                    workspace=args.workspace,
+                    embedding_model=embedding_model,
+                    embedding_dim=args.embedding_dim,
+                    chat_model=chat_model,
+                    chunk_config=chunk_config,
+                    max_output_tokens=args.max_output_tokens,
+                    reasoning_effort=args.reasoning_effort,
+                    max_retries=max_retries,
+                    usage_log=state / "usage.jsonl",
+                    manifest_path=state / "manifest.json",
+                    allow_reindex=False,
+                    fallback_max_output_tokens=args.fallback_max_output_tokens,
+                    known_large_chunks=known_large_chunks,
+                    retry_failed=args.retry_failed,
+                    journal_path=state / "journal.jsonl",
+                    report_path=state / "report.json",
+                    corpus_state=state,
+                    plan_hash=plan_hash,
                 )
+                summary = {
+                    **execute_result,
+                    "plan_hash": plan_hash,
+                    "selected": len(keys),
+                    "indexed_total": len(load_manifest(state / "manifest.json")),
+                }
+                print(json.dumps(summary, indent=2))
+                return run_exit_code(run_result)
             print(json.dumps(report, indent=2))
             return 0
 
         if args.execute:
+            if (DEFAULT_INGEST_DIR / workspace / CORPUS_MARKER).is_file():
+                raise ConfigurationError(
+                    f"{workspace!r} is a corpus workspace; index into it with --all only"
+                )
             execute_result, run_result = _run_execute(
                 settings,
                 args.keys,

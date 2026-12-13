@@ -15,8 +15,10 @@ model, so no chat call can be budgeted — and so none can be issued — until o
 
 import json
 import math
+import os
+import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final
@@ -222,6 +224,21 @@ class UsageRecord:
     finish_reason: str | None = None
     reasoning_tokens: int | None = None
     cached_tokens: int | None = None
+    # Strict mode only: joins the reservation written before a request to its settlement.
+    request_id: str | None = None
+
+
+VersionKeys = tuple[str, ...] | Callable[[], tuple[str, ...]]
+"""The versions a call is made for: fixed, or read when each call is made."""
+
+
+def _keys(version_keys: VersionKeys) -> tuple[str, ...]:
+    return version_keys() if callable(version_keys) else version_keys
+
+
+def _token_ceiling(texts: Sequence[str]) -> int:
+    """No text has more tokens than UTF-8 bytes; the constant covers per-message framing."""
+    return sum(len(text.encode("utf-8")) + 16 for text in texts) + 16
 
 
 def append_usage_record(path: Path, record: UsageRecord) -> None:
@@ -240,8 +257,13 @@ def append_usage_record(path: Path, record: UsageRecord) -> None:
         "reasoning_tokens": record.reasoning_tokens,
         "cached_tokens": record.cached_tokens,
     }
+    if record.request_id is not None:
+        payload["request_id"] = record.request_id
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(payload) + "\n")
+        handle.flush()
+        if record.request_id is not None:  # a reservation must survive the process
+            os.fsync(handle.fileno())
 
 
 def load_total_spent(path: Path) -> Decimal:
@@ -257,13 +279,19 @@ def load_total_spent(path: Path) -> Decimal:
     if not path.is_file():
         return Decimal("0")
     total = Decimal("0")
+    requests: dict[str, Decimal] = {}  # request id -> settled cost, else its reservation
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
         record = json.loads(line)
         actual = record.get("actual_cost")
-        total += Decimal(actual) if actual is not None else Decimal(record["estimated_cost"])
-    return total
+        cost = Decimal(actual) if actual is not None else Decimal(record["estimated_cost"])
+        request_id = record.get("request_id")
+        if request_id is None:
+            total += cost
+        elif actual is not None or request_id not in requests:
+            requests[request_id] = cost
+    return total + sum(requests.values(), Decimal("0"))
 
 
 def _assert_sdk_retries_disabled(client: Any) -> None:
@@ -293,7 +321,8 @@ def make_embedding_func(
     timeout: float,
     usage_log: Path,
     prices: Mapping[str, Decimal] = EMBEDDING_PRICES,
-    version_keys: tuple[str, ...] = (),
+    version_keys: VersionKeys = (),
+    strict: bool = False,
 ) -> EmbeddingFunc:
     """A LightRAG-compatible embedding function: real OpenAI call, budget-gated, usage-recorded.
 
@@ -306,12 +335,33 @@ def make_embedding_func(
 
     async def embed(texts: list[str], **_: Any) -> Any:
         _assert_sdk_retries_disabled(client)
-        estimated_tokens = sum(estimate_tokens(text) for text in texts)
+        estimated_tokens = (
+            _token_ceiling(texts) if strict else sum(estimate_tokens(text) for text in texts)
+        )
         per_attempt = embedding_cost(model, estimated_tokens, prices=prices)
         reserved = per_attempt * (1 + max_retries)
         budget.reserve(reserved)
+        request_id = uuid.uuid4().hex if strict else None
+        keys = _keys(version_keys)
+        record = UsageRecord(
+            timestamp=_now(),
+            kind="embedding",
+            model=model,
+            input_tokens=estimated_tokens,
+            output_tokens=None,
+            estimated_cost=reserved,
+            actual_cost=None,
+            version_keys=keys,
+            note=None,
+            request_id=request_id,
+        )
+        if strict:  # on disk before anything is sent
+            append_usage_record(usage_log, record)
+        attempts = 0
 
         async def attempt() -> Any:
+            nonlocal attempts
+            attempts += 1
             try:
                 return await client.embeddings.create(
                     model=model, input=texts, dimensions=dimensions, timeout=timeout
@@ -322,21 +372,14 @@ def make_embedding_func(
         response = await call_with_retries(attempt, max_retries=max_retries, description="embed")
         actual_tokens = getattr(response.usage, "total_tokens", estimated_tokens)
         actual = embedding_cost(model, actual_tokens, prices=prices)
-        budget.settle(reserved=reserved, actual=actual)
+        if strict:  # a failed attempt may have been billed too
+            actual += per_attempt * (attempts - 1)
+        # Recorded before settling, which raises when the cap is passed.
         append_usage_record(
             usage_log,
-            UsageRecord(
-                timestamp=_now(),
-                kind="embedding",
-                model=model,
-                input_tokens=actual_tokens,
-                output_tokens=None,
-                estimated_cost=reserved,
-                actual_cost=actual,
-                version_keys=version_keys,
-                note=None,
-            ),
+            replace(record, timestamp=_now(), input_tokens=actual_tokens, actual_cost=actual),
         )
+        budget.settle(reserved=reserved, actual=actual)
         return np.array([item.embedding for item in response.data])
 
     return EmbeddingFunc(embedding_dim=dimensions, func=embed, model_name=model)
@@ -360,11 +403,12 @@ def make_chat_func(
     max_output_tokens: int,
     usage_log: Path,
     prices: Mapping[str, tuple[Decimal, Decimal]] = CHAT_PRICES,
-    version_keys: tuple[str, ...] = (),
+    version_keys: VersionKeys = (),
     output_token_param: str = "max_tokens",
     reasoning_effort: str | None = None,
     fallback_max_output_tokens: int | None = None,
     known_large_chunk_texts: frozenset[str] = frozenset(),
+    strict: bool = False,
 ) -> Callable[..., Awaitable[str]]:
     """A LightRAG-compatible ``llm_model_func``: real OpenAI call, budget-gated before it is
     sent (the worst case: the whole output-token allowance, times ``1 + max_retries`` attempts),
@@ -411,13 +455,32 @@ def make_chat_func(
             str(message.get("content", "")) for message in history_messages or ()
         )
         estimated_input = (
-            estimate_tokens(prompt)
+            _token_ceiling([prompt, system_prompt or "", history_text])
+            if strict
+            else estimate_tokens(prompt)
             + estimate_tokens(system_prompt or "")
             + estimate_tokens(history_text)
         )
         per_attempt = chat_cost(model, estimated_input, output_limit, prices=prices)
         reserved = per_attempt * (1 + max_retries)
         budget.reserve(reserved)
+        request_id = uuid.uuid4().hex if strict else None
+        keys = _keys(version_keys)
+        reservation = UsageRecord(
+            timestamp=_now(),
+            kind="chat",
+            model=model,
+            input_tokens=estimated_input,
+            output_tokens=output_limit,
+            estimated_cost=reserved,
+            actual_cost=None,
+            version_keys=keys,
+            note=None,
+            request_id=request_id,
+        )
+        if strict:  # on disk before anything is sent
+            append_usage_record(usage_log, reservation)
+        attempts = 0
 
         messages: list[dict[str, str]] = []
         if system_prompt:
@@ -430,6 +493,8 @@ def make_chat_func(
             extra["reasoning_effort"] = reasoning_effort
 
         async def attempt() -> Any:
+            nonlocal attempts
+            attempts += 1
             try:
                 return await client.chat.completions.create(
                     model=model,
@@ -467,24 +532,24 @@ def make_chat_func(
         # Real spend is settled and recorded BEFORE this (or the caller) raises on an invalid
         # response: the call was still billed, so it is never silently dropped from the ledger.
         actual = chat_cost(model, prompt_tokens, completion_tokens, prices=prices)
-        budget.settle(reserved=reserved, actual=actual)
+        if strict:  # a failed attempt may have been billed too
+            actual += per_attempt * (attempts - 1)
+        # Recorded before settling, which raises when the cap is passed.
         append_usage_record(
             usage_log,
-            UsageRecord(
+            replace(
+                reservation,
                 timestamp=_now(),
-                kind="chat",
-                model=model,
                 input_tokens=prompt_tokens,
                 output_tokens=completion_tokens,
-                estimated_cost=reserved,
                 actual_cost=actual,
-                version_keys=version_keys,
                 note=problem,
                 finish_reason=finish_reason,
                 reasoning_tokens=reasoning_tokens,
                 cached_tokens=cached_tokens,
             ),
         )
+        budget.settle(reserved=reserved, actual=actual)
         return _ChatAttemptResult(
             content=content, finish_reason=finish_reason, truncated=truncated, problem=problem
         )
@@ -561,6 +626,7 @@ async def check_chat_availability(
     usage_log: Path,
     max_probe_tokens: int = 16,
     prices: Mapping[str, tuple[Decimal, Decimal]] = CHAT_PRICES,
+    strict: bool = False,
 ) -> AvailabilityCheckResult:
     """One minimal, synthetic (never corpus-derived) probe call -- reserved and recorded through
     the SAME ``RunBudget`` and usage log as every other call (``kind="availability_check"``).
@@ -584,9 +650,27 @@ async def check_chat_availability(
             **{param_name: max_probe_tokens},
         )
 
+    def reserve_on_disk() -> UsageRecord:
+        record = UsageRecord(
+            timestamp=_now(),
+            kind="availability_check",
+            model=model,
+            input_tokens=estimated_input,
+            output_tokens=max_probe_tokens,
+            estimated_cost=per_attempt,
+            actual_cost=None,
+            version_keys=(),
+            note=None,
+            request_id=uuid.uuid4().hex if strict else None,
+        )
+        if strict:
+            append_usage_record(usage_log, record)
+        return record
+
     budget.reserve(per_attempt)
     reserved = per_attempt
     used_param = "max_tokens"
+    reservation = reserve_on_disk()
     try:
         response = await attempt(used_param)
     except Exception as first_error:  # noqa: BLE001 - classified below, not swallowed
@@ -596,8 +680,13 @@ async def check_chat_availability(
                 f"unsupported {used_param!r} parameter: {first_error}"
             ) from first_error
         used_param = "max_completion_tokens"
+        if strict:  # a rejected parameter is not billed
+            append_usage_record(usage_log, replace(reservation, actual_cost=Decimal("0")))
+            budget.settle(reserved=per_attempt, actual=Decimal("0"))
+            reserved = Decimal("0")
         budget.reserve(per_attempt)  # a second real attempt is a second billable call
         reserved += per_attempt
+        reservation = reserve_on_disk()
         try:
             response = await attempt(used_param)
         except Exception as second_error:  # noqa: BLE001
@@ -617,21 +706,19 @@ async def check_chat_availability(
     prompt_tokens = getattr(response.usage, "prompt_tokens", estimated_input)
     completion_tokens = getattr(response.usage, "completion_tokens", 0)
     actual = chat_cost(model, prompt_tokens, completion_tokens, prices=prices)
-    budget.settle(reserved=reserved, actual=actual)
     append_usage_record(
         usage_log,
-        UsageRecord(
+        replace(
+            reservation,
             timestamp=_now(),
-            kind="availability_check",
-            model=model,
             input_tokens=prompt_tokens,
             output_tokens=completion_tokens,
             estimated_cost=reserved,
             actual_cost=actual,
-            version_keys=(),
             note=f"output_token_param={used_param}",
         ),
     )
+    budget.settle(reserved=reserved, actual=actual)
     return AvailabilityCheckResult(
         model=model,
         output_token_param=used_param,

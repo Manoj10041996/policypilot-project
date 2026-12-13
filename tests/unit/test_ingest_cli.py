@@ -757,13 +757,18 @@ def test_an_unusable_readiness_report_fails_closed(
     readiness.write_text(damage(stored), encoding="utf-8")
     monkeypatch.setenv(EXECUTION_GATE, EXECUTION_GATE_VALUE)
     monkeypatch.setenv("POLICYPILOT_MAX_RUN_COST_USD", "1000")
+    monkeypatch.setenv(ingest_module.CORPUS_GATE, "corpusv1")
     capsys.readouterr()
-    for arguments in ([], ["--execute", "--approve-plan", "0" * 64]):
-        assert main([*all_dry_run_args(catalog, readiness), *arguments]) == 2
+    dry = all_dry_run_args(catalog, readiness)
+    where = dry.index("--usage-log")  # a full-corpus run keeps its own ledger
+    execute = [*dry[:where], *dry[where + 2 :], "--workspace", "corpusv1"]
+    execute += ["--execute", "--approve-plan", "0" * 64]
+    for arguments in (dry, execute):
+        assert main(arguments) == 2
         assert "--validate" in capsys.readouterr().err
 
 
-def test_all_execute_stays_blocked_after_the_gate_opens(
+def test_all_execute_needs_a_workspace_the_exact_plan_hash_and_its_own_switch(
     clean_root: Path,
     ready: tuple[Path, Path],
     monkeypatch: pytest.MonkeyPatch,
@@ -771,21 +776,25 @@ def test_all_execute_stays_blocked_after_the_gate_opens(
 ) -> None:
     catalog, readiness = ready
     main(validate_args(clean_root, catalog, readiness))
+    assert ingest_module.NORMALIZATION_READY  # Task 11 opened this gate and no other
+    monkeypatch.setenv("POLICYPILOT_MAX_RUN_COST_USD", "1000")
+    monkeypatch.setenv(EXECUTION_GATE, EXECUTION_GATE_VALUE)  # the sample's switch is not enough
+    # no --usage-log: a full-corpus run keeps its own ledger
+    base = [a for a in all_dry_run_args(catalog, readiness)]
+    where = base.index("--usage-log")
+    del base[where : where + 2]
+    base += ["--workspace", "corpusv1"]
     capsys.readouterr()
-    main(all_dry_run_args(catalog, readiness))
+    main(base)
     plan_hash = json.loads(capsys.readouterr().out)["plan_hash"]
 
-    assert ingest_module.NORMALIZATION_READY  # Task 11 opened this gate and no other
-    monkeypatch.setenv(EXECUTION_GATE, EXECUTION_GATE_VALUE)
-    monkeypatch.setenv("POLICYPILOT_MAX_RUN_COST_USD", "1000")
-    base = [*all_dry_run_args(catalog, readiness), "--execute"]
-    assert main(base) == 2
+    assert main([*base, "--execute", "--approve-plan", plan_hash]) == 2
+    assert "CORPUS_INDEXING_EXECUTE" in capsys.readouterr().err
+    monkeypatch.setenv(ingest_module.CORPUS_GATE, "corpusv1")
+    assert main([*base, "--execute"]) == 2
     assert "--approve-plan" in capsys.readouterr().err
-    assert main([*base, "--approve-plan", "0" * 64]) == 2
+    assert main([*base, "--execute", "--approve-plan", "0" * 64]) == 2
     assert "does not match" in capsys.readouterr().err
-    # even the exact hash does not start a paid full-corpus run in this task
-    assert main([*base, "--approve-plan", plan_hash]) == 2
-    assert "not enabled" in capsys.readouterr().err
 
 
 def test_keys_and_all_are_mutually_exclusive() -> None:
