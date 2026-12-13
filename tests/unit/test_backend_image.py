@@ -75,7 +75,5 @@ def test_the_image_can_embed_questions_without_downloading_anything() -> None:
 
 
 def test_the_local_model_server_is_the_host_machine_only() -> None:
-    assert BACKEND["environment"]["POLICYPILOT_OLLAMA_URL"] == (
-        "http://host.docker.internal:11434"
-    )
+    assert BACKEND["environment"]["POLICYPILOT_OLLAMA_URL"] == ("http://host.docker.internal:11434")
     assert BACKEND["extra_hosts"] == ["host.docker.internal:host-gateway"]
