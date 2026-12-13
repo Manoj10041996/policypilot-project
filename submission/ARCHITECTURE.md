@@ -13,8 +13,9 @@ flowchart LR
   subgraph Ingest
     C[Corpus files] --> P[Parsers and restricted OCR] --> CAT[(SQLite version catalog)]
     CAT --> CH[Structure-aware chunks] --> LR[LightRAG]
-    LR --> PC[(Pinecone: chunk, entity, relation vectors)]
-    LR --> NEO[(Neo4j graph)]
+    LR -->|Stella, local| PC[(Pinecone: chunk and entity vectors)]
+    LR -->|local model, chosen families| NEO[(Neo4j: extracted entities)]
+    CAT -->|code only| KG[(Neo4j: versions, lineage, references)]
   end
   REL[Change releases] --> ST[(Release states)]
   CAT --> ST
@@ -23,10 +24,11 @@ flowchart LR
     PLAN -->|case number| SQL[Read-only case database] --> DL[Deadline calculator]
     PLAN -->|facts in the question| DL
     PLAN -->|regulation section| REG[Dated local regulations]
-    PLAN -->|otherwise| RET[Vector search] --> ELIG[As-of eligibility filter]
-    ELIG --> SEL[Model selects passage ids] --> VAL[Validate and quote]
+    PLAN -->|otherwise| RET[Vector search plus graph links] --> ELIG[As-of eligibility filter]
+    ELIG --> SEL[Model selects passage ids] --> VAL[Validate, settle conflicts, quote]
   end
   PC --> RET
+  KG --> RET
   CAT --> ELIG
   ST --> ELIG
 ```
@@ -45,6 +47,29 @@ flowchart LR
 | `app/api/`, `scripts/` | FastAPI (`/ask`, `/health`, `/health/ready`) and command line |
 | `app/evaluation/` | Runner, scorer, submission validator; production code never imports it |
 
+## Indexing: a hybrid, chosen on measured cost and hardware
+
+The first design had a paid model extract entities from every chunk. A 24-version pilot cost
+$2.98, about $0.0126 a chunk and 98% of it chat calls, which put the full corpus near $37. It was
+replaced by:
+
+- **Embeddings:** `stella_en_400M_v5` at a pinned revision, run locally (1024 dimensions, its own
+  Pinecone index, so models are never mixed).
+- **Graph built by code, every version:** documents, versions, headings, owners, source systems,
+  document IDs literally named in text, and lineage and regulation links re-checked against the
+  text (56 lineage, 450 regulation).
+- **Model extraction only for bulletins, memos, policies and procedures** (up to 900 chunks),
+  with `qwen3.5:4b` on a 6 GB laptop GPU.
+
+Local model benchmark on two (9B) and three (4B) chunks against the paid model's output (a tiny
+sample, not a quality claim): `qwen3.5:9b` did not fit the GPU (55%), 11 tokens/s; `qwen3.5:4b` fitted, 54
+tokens/s, about 32 s a chunk, entity overlap 0.61, **relation overlap 0.16**, every extracted name
+present in the text. On committee minutes its relation lines drop a field and are rejected.
+Full extraction with it would take about 26 hours, hence the hybrid.
+
+The graph only finds evidence. Linked versions' chunks get up to three places beside the vector
+results and pass the same date filter; nothing stored in the graph reaches the answer model.
+
 ## Versions and dates
 
 - Identity is `(doc_id, version)`, never a file path. SHA-256 identifies content only.
@@ -59,6 +84,8 @@ flowchart LR
 
 ## Answers and safety
 
+- The passage selector is either the paid chat model or a local 4B with a 16,384-token context
+  (`POLICYPILOT_SELECTOR`); both get the same prompt and the same contract.
 - The model only returns ids of offered passages. Code copies the quotes, so a quote cannot be
   invented; a passage that looks like an instruction is withheld from the model.
 - When passages state different periods for one duty, the design's conflict order applies: a
