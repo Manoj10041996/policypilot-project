@@ -159,11 +159,16 @@ class FamilyFacts:
 
 
 def read_family_inventory(catalog: VersionCatalog, doc_id: str) -> FamilyInventory:
-    """Read the baseline evidence for one family. The catalog is only queried."""
-    if any(e.kind is not EventKind.BASELINE_SNAPSHOT for e in catalog.events()):
-        raise BaselineEvidenceError("the catalog holds release events; this derives a baseline")
+    """Read the baseline evidence for one family. The catalog is only queried.
+
+    Only what the baseline event recorded is read, so in a release state the later versions,
+    files and path replacements do not change the baseline facts.
+    """
+    baseline = [e.event_id for e in catalog.events() if e.kind is EventKind.BASELINE_SNAPSHOT]
+    if len(baseline) != 1:
+        raise BaselineEvidenceError("the catalog does not hold exactly one baseline")
     versions = []
-    for stored in catalog.versions(doc_id):
+    for stored in (v for v in catalog.versions(doc_id) if v.first_event_id == baseline[0]):
         fields = {f.field: f for f in stored.record.fields}
         effective, status = fields[CatalogField.EFFECTIVE_DATE], fields[CatalogField.STATUS]
         versions.append(
@@ -180,10 +185,10 @@ def read_family_inventory(catalog: VersionCatalog, doc_id: str) -> FamilyInvento
                 status_confirmation=status.confirmation,
             )
         )
-    mappings = {m.file_id: m for m in catalog.mappings() if m.closed_by_event is None}
+    mappings = {m.file_id: m for m in catalog.mappings() if m.opened_by_event == baseline[0]}
     documents: dict[int, ParsedDocument] = {}
     files = []
-    for source in catalog.source_files():
+    for source in (f for f in catalog.source_files() if f.event_id == baseline[0]):
         document = None
         if source.text_id is not None:
             if source.text_id not in documents:
@@ -200,7 +205,9 @@ def read_family_inventory(catalog: VersionCatalog, doc_id: str) -> FamilyInvento
             )
         )
     registry = tuple(
-        row.record.version for row in catalog.registry_rows() if row.record.doc_id == doc_id
+        row.record.version
+        for row in catalog.registry_rows()
+        if row.event_id == baseline[0] and row.record.doc_id == doc_id
     )
     return FamilyInventory(doc_id, tuple(versions), tuple(files), registry)
 

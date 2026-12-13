@@ -163,3 +163,13 @@ async def initialize_storages(
     except GraphDatabaseError:
         await rag.finalize_storages()
         raise
+
+
+async def initialize_offline_storages(rag: Any) -> None:
+    """Start the stores of a file-backed instance. There is no database to verify, so anything
+    but a local graph store is refused: that one has to go through ``initialize_storages``."""
+    if rag.graph_storage != "NetworkXStorage":
+        raise GraphStorageError(
+            f"the offline start allows only NetworkXStorage, not {rag.graph_storage}"
+        )
+    await rag.initialize_storages()

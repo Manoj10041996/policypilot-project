@@ -1175,6 +1175,26 @@ with nothing saying a step had been left out.
 runs; aggregate database questions; bank targets combined with legal limits; authority resolution;
 graph retrieval; the API endpoint.
 
+### Phase 7 — Change releases (branch `feat/change-releases`; three local commits, approved by the user; not merged or pushed)
+
+Scope approved by the user: staged states with atomic publication, offline and local indexes only,
+no paid or live call, and three defaults (D166, D167, D168). Decisions D164–D170.
+
+1. **`scripts/apply_changes.py`** applies one release. **`app/lifecycle/releases.py`** checks the
+   whole release first (schema, paths, payload SHA-256, unique event IDs); **`apply.py`** stages,
+   records, indexes and publishes; **`release_facts.py`** turns baseline evidence plus release
+   events into the facts `app.lifecycle.eligibility` already reads; **`release_index.py`** adds and
+   purges versions in a LightRAG index.
+2. **A state** is `release_N/` with `state.sqlite` (catalog schema 2: `releases` and
+   `release_events` added to the copy), `report.json` and optionally `index/`. The baseline catalog
+   stays schema 1 and is only read.
+3. **Baseline derivation** now reads only what the baseline event recorded, so it gives the same
+   facts inside a release state. It is derived only for the families a release touches.
+4. **Not done:** a production (Pinecone/Neo4j) index of release content; Neo4j lineage edges
+   (`RETIRED_BY`, `CHANGES_RULE`, `supersedes`) for releases; `scripts.ask`, the API and evaluation
+   reading a release state; `submission/changes_applied.md`; the CLAUDE.md section 9 starter-state
+   text; merge, push.
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -1343,6 +1363,13 @@ graph retrieval; the API endpoint.
 | D161 | LangSmith tracing is forced off around the workflow | LangGraph brings the client; traces would carry questions and case data out |
 | D162 | One prompt bound for both model routes (200 passages, 24,000 characters, whole passages), omissions reported, conflicts checked over all eligible passages | A silent cap dropped evidence |
 | D163 | Both entry points start LightRAG only through the Task 18 guard, with the database named explicitly | A smoke test showed LightRAG guessing and trying to create one |
+| D164 | Each release builds a new state from the previous one and publishes it with one rename; the baseline catalog is never written; a rerun discards unfinished staging | Official checkpoints stay reproducible; no partial state is visible |
+| D165 | A version is in force from the event's `effective_from`; a different date stated inside the document is reported, not used | Keeps document-version validity apart from rule-level dates (item 43) |
+| D166 | Deleted content is never served and is purged from indexes and caches; the catalog keeps its text as audit history (user decision) | The catalog is append-only |
+| D167 | A DELETE of one copy does not lift an identity collision: `DOP-211@v2` stays blocked (user decision) | Trusting the other copy is a separate identity decision |
+| D168 | Releases are indexed offline only (hash embeddings, no extraction); no paid or live call (user decision) | Proves index maintenance without spending |
+| D169 | An unclear target, a future-dated DELETE, other content under a known identity, or a new supersession on a repeat delivery rejects the whole release | Reported rather than guessed |
+| D170 | A file-backed LightRAG instance starts through the guard module and only with a local graph store | Keeps D163: one module starts stores |
 
 ## 5. Verification results
 
@@ -1978,6 +2005,35 @@ startup code and a fake server. Not run against a real server or with any paid c
 | Offline suite in 10 non-overlapping batches (130 test files) | **2562 passed, 0 failed, 11 skipped, 23 deselected**; one known FastAPI `DeprecationWarning` |
 | Not run | A single `scripts.check` run; live and `ocr` tests; a real Neo4j server; Linux CI; any paid call |
 
+### Phase 7 — change releases (local verification, on `feat/change-releases`)
+
+| Check | Result on the final code |
+|:--|:--|
+| `ruff format --check .`, `ruff check .`, `mypy app scripts` (strict) | pass (305 files; 139 typed) |
+| `pytest -m "not live and not ocr"`, run as 10 non-overlapping batches (130 files, 2692 tests) | **2681 passed, 0 failed, 11 skipped**, 23 deselected (21 live, 2 OCR). Batches 1–2 (integration, 96 tests) were rerun on the final code |
+| Three real releases on the real baseline (batch 3) | 13 passed |
+| Single-command `scripts.check` | **not completed**: stopped twice by the harness for low system memory |
+| Skips | 9 API tests (Windows socket guard), 1 tokenizer vocabulary absent, 1 symlink not permitted |
+| Scratch replay with offline indexes | 329 → 331 → 333 → 334 versions; no earlier chunk changed; replay `unchanged`; official catalog, Task 19 manifest and `artifacts/lightrag` hashes unchanged |
+| Scratch-only made-up DELETE of the memo | its 5 chunks and their 5 cache entries purged; `release_3` untouched |
+| Not run | live and `ocr` tests, Linux CI, focused evaluations (no runner), any paid call |
+
+Each commit was validated on its own tree with format, lint, strict types and the whole offline
+selection (in groups):
+
+| Commit | Selected tests |
+|:--|:--|
+| `35bbce0` `feat: apply incremental upserts` | 2619: 2608 passed, 11 skipped |
+| `a167795` `feat: handle retirement and deletion` (includes the three-release replay) | 2653: 2642 passed, 11 skipped |
+| `feat: complete recoverable release processing` | 2692: 2681 passed, 11 skipped (code byte-identical to the final tree above) |
+
+**Defects found before commit and fixed test-first:** (a) a removal kept all of a version's
+extraction-cache entries when any one chunk was shared, leaving deleted text cached; the cache is
+now purged chunk by chunk. (b) The offline index started LightRAG stores outside the guard module
+(D163); it now starts through `initialize_offline_storages`, which refuses a database graph store.
+(c) A version delivered again after a DELETE was not re-indexed, and a repeat delivery could add a
+supersession or revive a deleted version.
+
 ## 6. Pending work
 
 | Item | When |
@@ -2274,6 +2330,19 @@ startup code and a fake server. Not run against a real server or with any paid c
 84. **Known gap, left unfixed by user decision:** the live Task 19 test
     (`tests/integration/test_task19_workspace_live.py`) still starts LightRAG without the Neo4j guard,
     so with `NEO4J_DATABASE` unset it can guess a database name. Do not run it without setting one.
+85. **Releases, nothing answers from a release state yet.** `scripts.ask` reads the baseline sample
+    only. Wiring a checkpoint into retrieval is the next step before release evaluation.
+86. **Releases, the index is not a retrieval index.** Hash embeddings and no extraction: it verifies
+    which versions are added and removed, not search quality. A real index of release content needs
+    its own budget approval; a rerun after a failure would repeat unfinished paid work.
+87. **Releases, the supplied DELETE purges nothing from an index**, because its version is a blocked
+    collision that was never indexed. Purging is covered by synthetic tests and a scratch-only
+    made-up DELETE of the memo.
+88. **Releases, lifecycle coverage is narrow.** Facts exist only for families a release touches.
+    `DOP-211@v1` is `end_unknown` (cross-document replacement is not derived). `WI-031@v1` is
+    eligible for dates before its retirement only from the release that states the retirement.
+89. **Releases, one writer.** Runs on one state folder must not overlap. Fact derivation re-reads
+    every baseline file per touched family (about 5 s for a release state).
 
 ## 8. Missing implementation components
 
@@ -2288,7 +2357,7 @@ startup code and a fake server. Not run against a real server or with any paid c
 | Indexing and retrieval; Task 19 added a two-version sample indexing path (`app/ingestion/chunking.py`, `app/ingestion/sample_indexing.py`, `app/retrieval/`, `scripts/ingest.py`; merged and pushed, CI success; no bulk indexing, no retrieval orchestration); Task 20 added offline corpus readiness (`--validate`), `--all --dry-run` planning and recoverable, failure-isolating execution of named versions (merged and pushed, CI success; full-corpus execution disabled pending Task 11, compatibility verification and budget approval); `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval; Task 21 added offline candidate retrieval, as-of enforcement and conflict resolution (`app/retrieval/models.py`, `canonical.py`, `vector.py`, `graph.py`, `eligible.py`, `conflicts.py`; merged and pushed, CI success; lifecycle decisions are injected, no real corpus wiring) | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
 | Deadline, SQL and regulation tools (implemented and verified offline, Phase 5; merged and pushed, CI success; called by the Phase 6 workflow (merged); live eCFR smoke test and focused evaluations pending) | `app/tools/` | Tools |
 | Agent, answer generation, citation validation (Phase 6 first slice: implemented and tested offline, merged; one live smoke test per model route) | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
-| Change feed processor | `app/lifecycle/`, `scripts/apply_changes.py` | Releases |
+| Change feed processor (implemented and verified offline on `feat/change-releases`, committed locally, not merged; production index and query wiring pending) | `app/lifecycle/`, `scripts/apply_changes.py` | Releases |
 | Ask endpoint and ask CLI (health endpoint exists) | `app/api/`, `scripts/ask.py` | Evaluation/API |
 | Docker | `Dockerfile`, `compose.yaml`, `.dockerignore` | Storage/API |
 | Submission deliverables | `submission/` | Submission |

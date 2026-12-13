@@ -84,6 +84,12 @@ class Settings(BaseSettings):
         Path("artifacts/catalog/catalog.sqlite"), validation_alias="POLICYPILOT_CATALOG_PATH"
     )
 
+    # Published release states (staged copies of the catalog and index, one folder per release);
+    # ignored runtime state, written by ``scripts.apply_changes``.
+    release_dir: Path = Field(
+        Path("artifacts/releases"), validation_alias="POLICYPILOT_RELEASE_DIR"
+    )
+
     openai_api_key: SecretStr | None = Field(None, validation_alias="OPENAI_API_KEY")
     chat_model: Identifier | None = Field(None, validation_alias="POLICYPILOT_CHAT_MODEL")
     embedding_model: Identifier | None = Field(None, validation_alias="POLICYPILOT_EMBEDDING_MODEL")
