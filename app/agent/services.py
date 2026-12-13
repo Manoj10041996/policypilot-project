@@ -94,11 +94,14 @@ class _Documents:
 
 
 class _OpenAiSelector:
-    def __init__(self, client: Any, model: str, budget: RunBudget, timeout: float) -> None:
+    def __init__(
+        self, client: Any, model: str, budget: RunBudget, timeout: float, usage_log: Path
+    ) -> None:
         self._client = client
         self._model = model
         self._budget = budget
         self._timeout = timeout
+        self._usage_log = usage_log
         self._chat: Any = None
 
     async def select(self, system: str, user: str) -> str:
@@ -109,7 +112,7 @@ class _OpenAiSelector:
                 model=self._model,
                 budget=self._budget,
                 timeout=self._timeout,
-                usage_log=USAGE_LOG,
+                usage_log=self._usage_log,
             )
             self._chat = make_chat_func(
                 self._client,
@@ -118,7 +121,7 @@ class _OpenAiSelector:
                 max_retries=0,  # the workflow owns retries, so each attempt is counted once
                 timeout=self._timeout,
                 max_output_tokens=MAX_SELECTION_TOKENS,
-                usage_log=USAGE_LOG,
+                usage_log=self._usage_log,
                 output_token_param=available.output_token_param,
                 reasoning_effort="none",
                 version_keys=(PROMPT_VERSION,),
@@ -128,9 +131,12 @@ class _OpenAiSelector:
 
 
 class SettingsServices:
-    def __init__(self, settings: Settings, *, allow_paid: bool = False) -> None:
+    def __init__(
+        self, settings: Settings, *, allow_paid: bool = False, usage_log: Path = USAGE_LOG
+    ) -> None:
         self.settings = settings
         self._allow_paid = allow_paid
+        self._usage_log = usage_log
         self._budget: RunBudget | None = None
         self._client: Any = None
         self._selector: SpanSelector | None = None
@@ -182,7 +188,7 @@ class SettingsServices:
                 raise ConfigurationError("POLICYPILOT_CHAT_MODEL must be set")
             chat_cost(model, 1, 1, prices=CHAT_PRICES)  # refuses an unpriced model
             self._selector = _OpenAiSelector(
-                client, model, budget, self.settings.request_timeout_seconds
+                client, model, budget, self.settings.request_timeout_seconds, self._usage_log
             )
         return self._selector
 
@@ -224,7 +230,7 @@ class SettingsServices:
             budget=budget,
             max_retries=settings.max_retries,
             timeout=settings.request_timeout_seconds,
-            usage_log=USAGE_LOG,
+            usage_log=self._usage_log,
         )
         masked = re.sub(INTERNAL_IDENTIFIER_PATTERN, MASK, question)
 

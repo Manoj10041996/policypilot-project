@@ -9,7 +9,7 @@ unusable model reply, at most ``max_retries`` times; the graph's recursion limit
 
 import asyncio
 from datetime import date
-from typing import Any, TypedDict
+from typing import Any, Final, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
@@ -43,6 +43,10 @@ from app.schemas.query import AskRequest
 from app.tools.deadlines import assess_case_deadlines
 from app.tools.prompt_boundary import case_prompt_view
 from app.tools.regulations import RegulationEvidence
+
+UNUSABLE_SELECTION_MESSAGE: Final = (
+    "The model did not return a usable choice of evidence, so nothing is shown."
+)
 
 
 class State(TypedDict, total=False):
@@ -214,7 +218,7 @@ def build_graph(services: Services, today: date) -> Any:
             return {
                 "response": no_answer(
                     RefusalReason.MISSING_EVIDENCE,
-                    "The model did not return a usable choice of evidence, so nothing is shown.",
+                    UNUSABLE_SELECTION_MESSAGE,
                     resolved,
                     left_out,
                 )
