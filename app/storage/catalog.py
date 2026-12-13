@@ -17,6 +17,10 @@ One SQLite file holds nine tables (see ``SCHEMA``):
 * ``identity_issues`` -- collisions, ambiguous paths, unresolved identities, unavailable files.
 * ``lineage_links`` -- explicit "supersedes" links between versions, with their basis.
 
+A release state (a staged copy of the baseline catalog) is schema 2 and adds two tables:
+``releases`` and ``release_events``, the applied change releases and their lines. The baseline
+catalog stays schema 1.
+
 Safety: foreign keys are on; CHECK constraints keep states consistent; every write must run
 inside ``transaction()`` (all or nothing); history is append-only -- triggers refuse deleting
 rows and rewriting identities or text, so a mistaken rebuild cannot silently erase history. The
@@ -37,6 +41,7 @@ from app.ingestion.inventory import RegistryRecord
 from app.ingestion.models import CitationEligibility, ParsedDocument
 from app.ingestion.reconciliation import RegistryRowResult
 from app.storage.catalog_models import (
+    AppliedRelease,
     AuthorityTier,
     CatalogField,
     Classification,
@@ -57,6 +62,7 @@ from app.storage.catalog_models import (
     SourceFile,
     StoredIssue,
     StoredRegistryRow,
+    StoredReleaseEvent,
     StoredSourceFile,
     StoredVersion,
     VersionIdentityState,
@@ -64,6 +70,7 @@ from app.storage.catalog_models import (
 )
 
 SCHEMA_VERSION: Final = 1
+RELEASE_SCHEMA_VERSION: Final = 2
 DATE_GLOB: Final = "'[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'"
 # Weakest first: a document's weakest block decides what its text may be used for (D57).
 ELIGIBILITY_ORDER: Final = (
@@ -252,6 +259,35 @@ BEGIN SELECT RAISE(ABORT, '{APPEND_ONLY}'); END;
 )
 
 
+_RELEASE_TABLES: Final = ("releases", "release_events")
+# Added to a staged copy by ``enable_releases``, one statement at a time so that it stays inside
+# the caller's transaction.
+RELEASE_SCHEMA: Final = (
+    """CREATE TABLE releases (
+    release INTEGER PRIMARY KEY CHECK (release >= 1),
+    name TEXT NOT NULL,
+    digest TEXT NOT NULL CHECK (length(digest) = 64)
+) STRICT""",
+    f"""CREATE TABLE release_events (
+    event_id TEXT PRIMARY KEY REFERENCES ingestion_events (event_id),
+    release INTEGER NOT NULL REFERENCES releases (release),
+    line_number INTEGER NOT NULL CHECK (line_number >= 1),
+    action TEXT NOT NULL CHECK (action IN ('UPSERT', 'RETIRE', 'DELETE')),
+    version_key TEXT REFERENCES document_versions (version_key),
+    path TEXT NOT NULL,
+    effective_from TEXT NOT NULL CHECK (effective_from GLOB {DATE_GLOB}),
+    event_json TEXT NOT NULL,
+    UNIQUE (release, line_number)
+) STRICT""",
+    *(
+        f"CREATE TRIGGER {table}_no_{verb.lower()} BEFORE {verb} ON {table} "
+        f"BEGIN SELECT RAISE(ABORT, '{APPEND_ONLY}'); END"
+        for table in _RELEASE_TABLES
+        for verb in ("UPDATE", "DELETE")
+    ),
+)
+
+
 class CatalogError(Exception):
     """The catalog cannot be used or a write would break its rules."""
 
@@ -303,10 +339,10 @@ class VersionCatalog:
                     f"BEGIN IMMEDIATE;\n{SCHEMA}\n{_GUARDS}\n"
                     f"PRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;"
                 )
-            elif version != SCHEMA_VERSION:
+            elif version not in (SCHEMA_VERSION, RELEASE_SCHEMA_VERSION):
                 raise CatalogSchemaError(
-                    f"{path.name} has schema version {version}; this code reads version "
-                    f"{SCHEMA_VERSION}"
+                    f"{path.name} has schema version {version}; this code reads versions "
+                    f"{SCHEMA_VERSION} and {RELEASE_SCHEMA_VERSION}"
                 )
         except sqlite3.DatabaseError as error:
             connection.close()
@@ -363,6 +399,55 @@ class VersionCatalog:
             raise CatalogIntegrityError(f"{len(broken)} rows break foreign keys")
         for (text_id,) in self.connection.execute("SELECT text_id FROM source_texts").fetchall():
             self.text_document(text_id)
+
+    # --- Releases (schema 2) ----------------------------------------------------------------------
+
+    def _holds_releases(self) -> bool:
+        version = self.connection.execute("PRAGMA user_version").fetchone()[0]
+        return bool(version == RELEASE_SCHEMA_VERSION)
+
+    def enable_releases(self) -> None:
+        """Add the release tables to this file; nothing happens when they are already there."""
+        self._require_transaction()
+        if self._holds_releases():
+            return
+        for statement in RELEASE_SCHEMA:
+            self.connection.execute(statement)
+        self.connection.execute(f"PRAGMA user_version = {RELEASE_SCHEMA_VERSION}")
+
+    def add_release(self, release: AppliedRelease) -> None:
+        self._require_transaction()
+        self.connection.execute(
+            "INSERT INTO releases VALUES (?, ?, ?)",
+            (release.release, release.name, release.digest),
+        )
+
+    def releases(self) -> tuple[AppliedRelease, ...]:
+        if not self._holds_releases():
+            return ()
+        rows = self.connection.execute(
+            "SELECT release, name, digest FROM releases ORDER BY release"
+        ).fetchall()
+        return tuple(AppliedRelease(release=r, name=n, digest=d) for r, n, d in rows)
+
+    def add_release_event(self, event: StoredReleaseEvent) -> None:
+        self._require_transaction()
+        values = tuple(event.model_dump().values())
+        self.connection.execute(
+            "INSERT INTO release_events VALUES (?, ?, ?, ?, ?, ?, ?, ?)", values
+        )
+
+    def release_events(self) -> tuple[StoredReleaseEvent, ...]:
+        """Every applied release line, in release then line order."""
+        if not self._holds_releases():
+            return ()
+        names = tuple(StoredReleaseEvent.model_fields)
+        rows = self.connection.execute(
+            f"SELECT {', '.join(names)} FROM release_events ORDER BY release, line_number"
+        ).fetchall()
+        return tuple(
+            StoredReleaseEvent.model_validate(dict(zip(names, row, strict=True))) for row in rows
+        )
 
     # --- Writes -----------------------------------------------------------------------------------
 

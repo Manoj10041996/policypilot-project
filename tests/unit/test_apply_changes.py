@@ -1,0 +1,308 @@
+"""Applying releases to staged copies of the catalog: history, dates and safe publication.
+
+Everything runs on the synthetic corpus of ``release_builders``; the real catalog builder makes the
+baseline and the real eligibility engine reads the published states.
+"""
+
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from app.lifecycle.apply import ApplyError, ApplyResult, apply_release
+from app.lifecycle.eligibility import Reason, evaluate
+from app.lifecycle.facts import BASELINE, Checkpoint
+from app.lifecycle.release_facts import state_checkpoint, state_facts
+from app.storage.catalog import VersionCatalog
+from app.storage.catalog_models import CloseReason, Confirmation
+from tests.unit import release_builders as build
+from tests.unit.async_helpers import run_async
+
+V1, V2, V3 = f"{build.SOP}@v1", f"{build.SOP}@v2", f"{build.SOP}@v3"
+OB1, OB2 = f"{build.BULLETIN}@v1", f"{build.BULLETIN}@v2"
+
+
+@pytest.fixture(scope="module")
+def baseline(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return build.build_baseline(tmp_path_factory.mktemp("baseline"))
+
+
+@pytest.fixture
+def releases(tmp_path: Path) -> Path:
+    return tmp_path / "changes"
+
+
+@pytest.fixture
+def state_root(tmp_path: Path) -> Path:
+    return tmp_path / "state"
+
+
+def apply(directory: Path, state_root: Path, baseline: Path) -> ApplyResult:
+    return run_async(apply_release(directory, state_root=state_root, baseline_catalog=baseline))
+
+
+def reasons(
+    state_root: Path, release: int, as_of: date, checkpoint: Checkpoint | None = None
+) -> dict[str, Reason]:
+    with VersionCatalog.open(state_root / f"release_{release}" / "state.sqlite") as catalog:
+        known = checkpoint or state_checkpoint(catalog)
+        decisions = evaluate(state_facts(catalog), known, as_of)
+    return {key: decision.reason for key, decision in decisions.items()}
+
+
+def published(state_root: Path) -> list[str]:
+    return sorted(p.name for p in state_root.glob("release_*"))
+
+
+# --- upserts --------------------------------------------------------------------------------------
+
+
+def test_an_upsert_publishes_a_new_state_and_leaves_the_baseline_alone(
+    releases: Path, state_root: Path, baseline: Path
+) -> None:
+    before = baseline.read_bytes()
+
+    result = apply(build.release_one(releases), state_root, baseline)
+
+    assert (result.outcome, result.release, result.checkpoint) == ("applied", 1, "release_1")
+    assert [(e.event_id, e.version_key, e.outcome) for e in result.events] == [
+        ("evt_1", V3, "applied"),
+        ("evt_2", OB1, "applied"),
+    ]
+    assert published(state_root) == ["release_1"]
+    assert baseline.read_bytes() == before
+
+
+def test_a_new_version_does_not_overwrite_history(
+    releases: Path, state_root: Path, baseline: Path
+) -> None:
+    apply(build.release_one(releases), state_root, baseline)
+
+    with VersionCatalog.open(state_root / "release_1" / "state.sqlite") as catalog:
+        assert [v.record.version for v in catalog.versions(build.SOP)] == [1, 2, 3]
+        assert "Current steps." in catalog.document(V2).canonical_text
+        assert "New steps." in catalog.document(V3).canonical_text
+        history = catalog.path_history(build.SOP_PATH)
+        assert [(m.version_key, m.close_reason) for m in history] == [
+            (V2, CloseReason.REPLACED_AT_PATH),
+            (V3, None),
+        ]
+        assert [link.to_key for link in catalog.lineage(V3)] == [V2]
+        catalog.check_integrity()
+
+
+@pytest.mark.parametrize(
+    ("as_of", "old", "new"),
+    [
+        (date(2026, 11, 30), Reason.ELIGIBLE, Reason.NOT_YET_EFFECTIVE),
+        (date(2026, 12, 1), Reason.SUPERSEDED, Reason.ELIGIBLE),
+    ],
+)
+def test_a_future_effective_version_applies_only_from_its_date(
+    releases: Path, state_root: Path, baseline: Path, as_of: date, old: Reason, new: Reason
+) -> None:
+    apply(build.release_one(releases), state_root, baseline)
+
+    found = reasons(state_root, 1, as_of)
+
+    assert (found[V1], found[V2], found[V3]) == (Reason.SUPERSEDED, old, new)
+
+
+def test_the_baseline_checkpoint_of_a_release_state_knows_nothing_of_the_release(
+    releases: Path, state_root: Path, baseline: Path
+) -> None:
+    apply(build.release_one(releases), state_root, baseline)
+
+    found = reasons(state_root, 1, date(2026, 12, 1), BASELINE)
+
+    assert found[V2] is Reason.ELIGIBLE
+    assert V3 not in found and OB1 not in found
+
+
+def test_a_new_document_applies_from_the_event_date(
+    releases: Path, state_root: Path, baseline: Path
+) -> None:
+    apply(build.release_one(releases), state_root, baseline)
+
+    assert reasons(state_root, 1, date(2026, 11, 24))[OB1] is Reason.NOT_YET_EFFECTIVE
+    assert reasons(state_root, 1, date(2026, 11, 25))[OB1] is Reason.ELIGIBLE
+    with VersionCatalog.open(state_root / "release_1" / "state.sqlite") as catalog:
+        stored = catalog.version(OB1)
+        assert stored is not None
+        assert stored.record.valid_from == "2026-11-25"
+        assert stored.record.identity_state.value == "confirmed"
+
+
+def test_a_stated_date_that_differs_from_the_event_is_reported_not_used(
+    releases: Path, state_root: Path, baseline: Path
+) -> None:
+    data = build.page(build.BULLETIN, 1, "Raised.", effective="2026-12-01")
+    directory = build.write_release(
+        releases,
+        "release-01_2026-11-25",
+        [build.upsert("e1", build.BULLETIN, 1, "2026-11-25", build.BULLETIN_PATH, data)],
+    )
+
+    result = apply(directory, state_root, baseline)
+
+    assert "2026-12-01" in " ".join(result.events[0].notes)
+    assert reasons(state_root, 1, date(2026, 11, 25))[OB1] is Reason.ELIGIBLE
+    with VersionCatalog.open(state_root / "release_1" / "state.sqlite") as catalog:
+        stored = catalog.version(OB1)
+        assert stored is not None
+        assert stored.record.valid_from == "2026-11-25"
+        assert stored.record.fields[2].confirmation is Confirmation.PROVISIONAL
+
+
+def test_a_later_release_builds_on_the_earlier_one(
+    releases: Path, state_root: Path, baseline: Path
+) -> None:
+    apply(build.release_one(releases), state_root, baseline)
+    second = build.write_release(
+        releases,
+        "release-02_2026-11-27",
+        [
+            build.upsert(
+                "evt_3",
+                build.BULLETIN,
+                2,
+                "2026-11-27",
+                build.BULLETIN_PATH,
+                build.page(build.BULLETIN, 2, "Scope corrected."),
+                supersedes=(build.BULLETIN, 1),
+            )
+        ],
+    )
+
+    result = apply(second, state_root, baseline)
+
+    assert result.checkpoint == "release_2"
+    day = date(2026, 11, 27)
+    assert (reasons(state_root, 2, day)[OB1], reasons(state_root, 2, day)[OB2]) == (
+        Reason.SUPERSEDED,
+        Reason.ELIGIBLE,
+    )
+    earlier = reasons(state_root, 2, day, Checkpoint(1))
+    assert earlier[OB1] is Reason.ELIGIBLE and OB2 not in earlier
+
+
+# --- rejected releases publish nothing ------------------------------------------------------------
+
+
+def one_event(
+    releases: Path, event: dict[str, object], name: str = "release-01_2026-11-25"
+) -> Path:
+    return build.write_release(releases, name, [event])
+
+
+@pytest.mark.parametrize(
+    ("event", "message"),
+    [
+        pytest.param(
+            build.upsert(
+                "e1", build.SOP, 4, "2026-12-01", build.SOP_PATH, build.page(build.SOP, 3, "x")
+            ),
+            "version",
+            id="the document names another version",
+        ),
+        pytest.param(
+            build.upsert(
+                "e1",
+                build.SOP,
+                2,
+                "2025-01-15",
+                build.SOP_PATH,
+                build.page(build.SOP, 2, "Rewritten."),
+            ),
+            "other content",
+            id="same identity, other content",
+        ),
+        pytest.param(
+            build.upsert(
+                "e1",
+                build.SOP,
+                3,
+                "2026-12-01",
+                build.SOP_PATH,
+                build.page(build.SOP, 3, "x"),
+                supersedes=(build.SOP, 9),
+            ),
+            "not in the catalog",
+            id="supersedes an unknown version",
+        ),
+        pytest.param(
+            build.upsert("e1", build.SOP, 3, "2026-12-01", "wiki/lib/sop.docx", b"not a document"),
+            "cannot be parsed",
+            id="unreadable payload",
+        ),
+        pytest.param(
+            build.upsert(
+                "e1", "OB-901", 1, "2026-11-25", build.SOP_PATH, build.page("OB-901", 1, "x")
+            ),
+            "holds",
+            id="path held by another document",
+        ),
+    ],
+)
+def test_an_unsupported_change_rejects_the_whole_release(
+    releases: Path, state_root: Path, baseline: Path, event: dict[str, object], message: str
+) -> None:
+    good = build.upsert(
+        "e0",
+        build.BULLETIN,
+        1,
+        "2026-11-25",
+        build.BULLETIN_PATH,
+        build.page(build.BULLETIN, 1, "Fine."),
+    )
+    directory = build.write_release(releases, "release-01_2026-11-25", [good, event])
+
+    with pytest.raises(ApplyError, match=message):
+        apply(directory, state_root, baseline)
+
+    assert published(state_root) == []
+
+
+def test_releases_apply_in_order(releases: Path, state_root: Path, baseline: Path) -> None:
+    with pytest.raises(ApplyError, match="release 1"):
+        apply(build.release_two(releases), state_root, baseline)
+    assert published(state_root) == []
+
+
+def test_a_missing_baseline_catalog_is_refused(
+    releases: Path, state_root: Path, tmp_path: Path
+) -> None:
+    with pytest.raises(ApplyError, match="baseline catalog"):
+        apply(build.release_one(releases), state_root, tmp_path / "absent.sqlite")
+    assert not (tmp_path / "absent.sqlite").exists()
+
+
+# --- a version delivered again under a new event ------------------------------------------------
+
+
+POL1 = "POL-900@v1"
+
+
+def policy_again(event_id: str, **extra: object) -> dict[str, object]:
+    """The baseline policy's own bytes, delivered by a release."""
+    data = build.BASELINE_PAGES[build.POLICY_PATH][0]
+    event = build.upsert(event_id, "POL-900", 1, "2024-01-01", build.POLICY_PATH, data)
+    return {**event, **extra}
+
+
+def test_identical_content_delivered_again_adds_no_second_version(
+    releases: Path, state_root: Path, baseline: Path
+) -> None:
+    result = apply(one_event(releases, policy_again("e1")), state_root, baseline)
+
+    assert [e.outcome for e in result.events] == ["already_present"]
+    assert reasons(state_root, 1, date(2025, 6, 1))[POL1] is Reason.ELIGIBLE
+
+
+def test_a_repeat_delivery_cannot_add_a_supersession(
+    releases: Path, state_root: Path, baseline: Path
+) -> None:
+    event = policy_again("e1", supersedes={"doc_id": build.WIKI, "version": 1})
+
+    with pytest.raises(ApplyError, match="already exists"):
+        apply(one_event(releases, event), state_root, baseline)

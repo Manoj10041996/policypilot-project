@@ -334,3 +334,24 @@ class StoredRegistryRow(_Frozen):
     record: RegistryRecord
     file_id: int | None
     result: RegistryRowResult
+
+
+class AppliedRelease(_Frozen):
+    """A change release recorded in a release state (schema 2)."""
+
+    release: int = Field(ge=1)
+    name: str
+    digest: str = Field(pattern=SHA256)  # of the release's event lines and payload hashes
+
+
+class StoredReleaseEvent(_Frozen):
+    """One applied line of a release's ``events.jsonl``, kept as supplied."""
+
+    event_id: str = Field(min_length=1)
+    release: int = Field(ge=1)
+    line_number: int = Field(ge=1)
+    action: str
+    version_key: str | None  # the version the event acted on; None when the path holds none
+    path: str
+    effective_from: str
+    event_json: str
