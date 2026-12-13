@@ -1,6 +1,7 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-13 (corpus lifecycle eligibility: **completed**; commit `9e10552`, merged
+Last verified: 2026-12-13 (full-corpus indexing wiring: implemented offline on
+`feat/full-corpus-indexing`, **not committed, never run live**; see below. Previous: 2026-12-13, corpus lifecycle eligibility: **completed**; commit `9e10552`, merged
 into `main` as `5683fa7`, pushed, CI run 49103145273 success; see Corpus lifecycle below. Previous: 2026-12-13, Task 11 — normalization and fingerprinting: **completed**; commit
 `c0b04dc`, merged into `main` as `325683d`, pushed, CI run 49093748009 success; see Task 11 below.
 Previous: 2026-12-13, Phase 8 slice 1 — evaluation **infrastructure** complete, offline:
@@ -1409,6 +1410,45 @@ $1.00 cap; retrieval and `scripts.ask` using these facts beyond the `CPS-SOP-211
 release state and indexing release content. Separately open: calculator routing for deadline
 questions without a case number; rule-level effective dates (item 43).
 
+### Full-corpus indexing wiring (branch `feat/full-corpus-indexing`, offline)
+
+`--all --execute` now indexes an approved plan into its own workspace. No paid call, live store or
+ingestion has been made. Decisions D186–D189.
+
+**Two different counts over the same 338 versions.** `--all` selects by **identity** (is it known
+which document and version a file is?). Lifecycle coverage describes **validity dates** (is it
+known when the version applies?). They do not add up to each other:
+
+| Indexing class | Confirmed | Provisional | Unresolved | Blocked | Total |
+|:--|--:|--:|--:|--:|--:|
+| identity confirmed | 98 | 105 | 15 | 0 | 218 |
+| identity provisional | 0 | 101 | 10 | 0 | 111 |
+| no quotable text (scans) | 0 | 5 | 2 | 0 | 7 |
+| identity collision | 0 | 0 | 0 | 2 | 2 |
+| **Total** | **98** | **211** | **27** | **2** | **338** |
+
+(Columns are lifecycle categories.) Indexing does not consult lifecycle: the 25 unresolved
+versions among the 329 would be indexed but never used as evidence, because retrieval filters on
+eligibility. Lifecycle rules are unchanged.
+
+**What changed:** strict budget mode (reservation on disk before each request, byte-bound input,
+retries charged); resume of budget-stopped and cancelled versions, and adoption of a version
+finished but not yet recorded; separate ledger, records and switch per workspace; plan hash also
+binds the options, budget, index, database and LightRAG version.
+
+**Verification (2026-12-13, Windows, uncommitted tree):** format, lint and strict types pass;
+`pytest -m "not live and not ocr"` as 15 sequential batches: **2,945 passed, 11 skipped, 0 failed**
+of 2,956 selected (23 deselected); offline dry runs for the full selection and a 25-version pilot;
+sample workspace, ledger and manifests hash-identical; no corpus workspace created. Not run: Linux
+CI, live and `ocr` tests, any paid call.
+
+**Limits:** verified with a real LightRAG over file stores and a fake model only; Pinecone and
+Neo4j resume behaviour, real extraction output, rate limits, memory use at 2,900 chunks and
+Pinecone charges are untested. A hard kill can lose cached extractions not yet flushed, which are
+then paid again (item 47).
+The "workspace already holds data" refusal checks the local LightRAG folder only, not Pinecone or
+Neo4j. A ledger line torn by a crash makes the next run stop rather than guess the total.
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -1599,6 +1639,10 @@ questions without a case number; rule-level effective dates (item 43).
 | D183 | (replaces D153) Open: no later version or replacement, status active or final, nothing contradicting; unidentified or unread files withhold it | A version is never assumed current |
 | D184 | (replaces D154) Only an ending aimed at a document blocks it; customers withdrawing claims, "does not replace" and "until superseded" are recorded as dismissed | The pilot's word match blocked unrelated documents |
 | D185 | Provisional evidence is usable and stays marked through to the answer | Never presented as confirmed |
+| D186 | Full-corpus runs reserve every request on disk before sending it, bound input by its byte length and charge failed attempts | The cap must hold for requests in flight and after a crash |
+| D187 | A budget stop or cancellation is resumed by running again; a finished but unrecorded version is adopted only when content, configuration and chunk count match, writing nothing | Neither is a failure of the document; re-inserting a processed document would add to it |
+| D188 | A full-corpus run needs a workspace of its own, its own switch and ledger; a pilot (`--max-versions`) is a separate approval that the full run continues | A pilot approval must not authorize the full spend |
+| D189 | The plan hash also binds eligibility options, budget, Pinecone index, Neo4j database and LightRAG version | What is approved is what runs |
 
 ## 5. Verification results
 

@@ -15,7 +15,7 @@ import json
 import os
 import uuid
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -264,6 +264,41 @@ async def index_version(
     return entry
 
 
+async def _adopt_finished(
+    rag: Any,
+    plan: IndexPlan,
+    started: dict[str, Any],
+    manifest: dict[str, ManifestEntry],
+    manifest_path: Path,
+) -> ManifestEntry | None:
+    """Record a version an interrupted run finished but never wrote to the manifest.
+
+    Only when LightRAG reports it processed with this many chunks, and that run's own "started"
+    event names this content and configuration. Nothing in the stores is written.
+    """
+    if plan.version_key in manifest:
+        return None
+    if (started.get("canonical_sha256"), started.get("config_fingerprint")) != (
+        plan.canonical_sha256,
+        plan.config_fingerprint,
+    ):
+        return None
+    row = await rag.doc_status.get_by_id(plan.version_key)
+    if not row or row.get("status") != "processed" or row.get("chunks_count") != len(plan.chunks):
+        return None
+    entry = ManifestEntry(
+        version_key=plan.version_key,
+        canonical_sha256=plan.canonical_sha256,
+        config_fingerprint=plan.config_fingerprint,
+        chunk_count=len(plan.chunks),
+        status="processed",
+        indexed_at=datetime.now(UTC).isoformat(),
+    )
+    manifest[plan.version_key] = entry
+    save_manifest(manifest_path, manifest)
+    return entry
+
+
 # --- Task 20: recoverable journal and the failure-isolating run loop --------------------------
 
 JOURNAL_EVENTS: Final = frozenset({"started", "processed", "skipped", "failed", "aborted"})
@@ -447,6 +482,8 @@ async def index_versions(
     run_id: str,
     allow_reindex: bool = False,
     retry_failed: bool = False,
+    resume_interrupted: bool = False,
+    on_version: Callable[[str], None] | None = None,
 ) -> IndexRunResult:
     """Index ``plans`` in order with ``index_version``, isolating document-specific failures.
 
@@ -457,6 +494,11 @@ async def index_versions(
     recorded and the run continues only when the error is document-specific and the document's
     row is read back as settled; a budget, storage or unknown error, or a row still ``processing``,
     stops the run and leaves every remaining version ``not_attempted``.
+
+    A version an interrupted run left unfinished is taken up again. With ``resume_interrupted``,
+    that includes one the budget stopped, and one LightRAG marked ``failed`` only because its run
+    was cancelled: neither is a failure of the document. ``on_version`` is told which version the
+    following model calls belong to.
     """
     repair_journal(journal_path)
     last: dict[str, JournalEvent] = {}
@@ -482,7 +524,18 @@ async def index_versions(
     for position, plan in enumerate(plans):
         key = plan.version_key
         prior = last.get(key)
-        if prior is not None and prior.event in _RETRY_GATED and not retry_failed:
+        budget_stopped = (
+            resume_interrupted
+            and prior is not None
+            and prior.event == "aborted"
+            and prior.detail.get("reason") == "budget"
+        )
+        interrupted = budget_stopped or (prior is not None and prior.event == "started")
+        if (
+            prior is not None
+            and prior.event in _RETRY_GATED
+            and not (retry_failed or budget_stopped)
+        ):
             outcomes.append(
                 VersionOutcome(
                     key,
@@ -494,18 +547,31 @@ async def index_versions(
             )
             _write_report(report_path, snapshot(False))
             continue
-        resumed = prior is not None and prior.event == "started"
+        resumed = interrupted
         existing = manifest.get(key)
-        record(key, "started", {})
+        record(
+            key,
+            "started",
+            {
+                "canonical_sha256": plan.canonical_sha256,
+                "config_fingerprint": plan.config_fingerprint,
+            },
+        )
+        if on_version is not None:
+            on_version(key)
         try:
-            entry = await index_version(
-                rag,
-                plan,
-                manifest,
-                manifest_path,
-                allow_reindex=allow_reindex,
-                retry_failed=retry_failed,
-            )
+            entry = None
+            if prior is not None and prior.event == "started":
+                entry = await _adopt_finished(rag, plan, prior.detail, manifest, manifest_path)
+            if entry is None:
+                entry = await index_version(
+                    rag,
+                    plan,
+                    manifest,
+                    manifest_path,
+                    allow_reindex=allow_reindex,
+                    retry_failed=retry_failed or (resume_interrupted and interrupted),
+                )
         except Exception as error:
             doc_status, readable = await _read_doc_status(rag, key)
             reason = _stop_reason(error, doc_status, readable)
@@ -561,6 +627,7 @@ def compute_plan_hash(
     catalog_input_digest: str,
     catalog_plan_digest: str,
     workspace: str,
+    options: Mapping[str, Any] | None = None,
 ) -> str:
     """The identity of a corpus-ingestion plan: what a person approves is exactly what is run.
 
@@ -586,6 +653,8 @@ def compute_plan_hash(
         "catalog_input_digest": catalog_input_digest,
         "catalog_plan_digest": catalog_plan_digest,
         "workspace": workspace,
+        # eligibility options, targets, approved budget and library behaviour
+        "options": dict(options or {}),
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
