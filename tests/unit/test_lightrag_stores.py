@@ -172,3 +172,31 @@ def test_initialization_checks_before_and_after_and_finalizes_on_failure() -> No
     with pytest.raises(ls.GraphDatabaseError):
         run_async(ls.initialize_storages(never, settings(), verify=refuse))
     assert never.events == []
+
+
+def offline_rag(graph_storage: str) -> Any:
+    started: list[str] = []
+
+    async def initialize_storages() -> None:
+        started.append(graph_storage)
+
+    return SimpleNamespace(
+        graph_storage=graph_storage, initialize_storages=initialize_storages, started=started
+    )
+
+
+def test_the_offline_start_accepts_a_local_graph_store() -> None:
+    rag = offline_rag("NetworkXStorage")
+
+    run_async(ls.initialize_offline_storages(rag))
+
+    assert rag.started == ["NetworkXStorage"]
+
+
+def test_the_offline_start_refuses_a_database_graph_store() -> None:
+    rag = offline_rag("Neo4JStorage")
+
+    with pytest.raises(ls.GraphStorageError, match="Neo4JStorage"):
+        run_async(ls.initialize_offline_storages(rag))
+
+    assert rag.started == []

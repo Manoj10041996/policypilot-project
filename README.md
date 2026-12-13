@@ -198,6 +198,37 @@ codes: 0 recorded or unchanged, 2 unusable input/configuration/catalog, 3 differ
 already recorded. At reference commit `799585d`, with the local OCR transcripts, the build takes
 about 90 s and the catalog is about 36 MB.
 
+## Change releases (offline)
+
+Needs the version catalog above. Releases apply in order, each to a copy of the previous state.
+
+```powershell
+uv run --locked python -m scripts.apply_changes --release p1-policypilot/changes/release-01_2026-11-25
+uv run --locked python -m scripts.apply_changes --release p1-policypilot/changes/release-02_2026-11-27
+uv run --locked python -m scripts.apply_changes --release p1-policypilot/changes/release-03_2026-11-28
+```
+
+Each release is published as `artifacts/releases/release_N/` (`state.sqlite` and `report.json`) only
+when all of it succeeded; `artifacts/releases/journal.jsonl` records every attempt. The baseline
+catalog is only read. Every event, path and payload SHA-256 is checked before anything is written.
+Running a published release again changes nothing, and other content under the same release number
+is refused. A new version starts on the event's `effective_from`, which may be in the future, and
+never overwrites the earlier one. `RETIRE` ends validity and keeps the history. `DELETE` removes
+what is at the path: the content is no longer evidence, and the catalog keeps it for audit. Exit
+codes: 0 applied or unchanged, 2 unusable input (nothing published), 3 index not confirmed.
+
+To also maintain an index, start a new state folder, build the baseline index once, then add
+`--offline-index` to every release:
+
+```powershell
+uv run --locked python -m scripts.apply_changes --build-baseline-index --state-dir artifacts/releases-indexed
+uv run --locked python -m scripts.apply_changes --release p1-policypilot/changes/release-01_2026-11-25 --offline-index --state-dir artifacts/releases-indexed
+```
+
+This index is file-backed LightRAG with hash "embeddings" and no extraction model. It shows that
+only changed versions are added or removed; it **cannot answer questions**. No production index is
+updated yet, and `scripts.ask` still reads the baseline only.
+
 ## Corpus ingestion readiness (offline, read-only)
 
 ```powershell

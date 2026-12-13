@@ -1,12 +1,18 @@
 """Apply one change release to a staged copy of the previous state, then publish it whole.
 
-A *state* is a folder ``release_N`` under the state root holding ``state.sqlite`` (the catalog) and
-``report.json``. Release 1 starts from the baseline catalog, release N from state N-1; neither is
-ever written to. Everything a release does happens in a staging folder, and one rename publishes it,
-so readers see the old state or the complete new one and never a part.
+A *state* is a folder ``release_N`` under the state root holding ``state.sqlite`` (the catalog),
+``report.json`` and, when indexing was asked for, ``index``. Release 1 starts from the baseline
+catalog (and ``baseline/index``), release N from state N-1; neither is ever written to.
+
+Everything a release does happens in a staging folder, and one rename publishes it, so readers see
+the old state or the complete new one and never a part. A failed or killed run leaves only a
+staging folder, which the next run discards. Running a published release again changes nothing;
+other content under the same release number is refused. ``journal.jsonl`` records every attempt.
+Runs for one state root are not meant to overlap.
 """
 
 import hashlib
+import json
 import os
 import shutil
 import sqlite3
@@ -18,12 +24,15 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict
 
+from app.ingestion.catalog_build import VersionClass, classify_version, select_versions
 from app.ingestion.identity import classify
 from app.ingestion.inventory import FileStatus
 from app.ingestion.metadata import DocumentMetadata, MetadataField, extract_metadata
 from app.ingestion.models import ParsedDocument
 from app.ingestion.parsers import parse_document
 from app.ingestion.parsers.base import DocumentParseError
+from app.ingestion.sample_indexing import JournalEvent, append_journal, repair_journal
+from app.lifecycle.release_index import IndexOpener
 from app.lifecycle.releases import (
     Release,
     ReleaseAction,
@@ -35,6 +44,7 @@ from app.storage.catalog import VersionCatalog
 from app.storage.catalog_models import (
     AppliedRelease,
     CatalogField,
+    CloseReason,
     Confirmation,
     EventKind,
     FieldValue,
@@ -51,6 +61,11 @@ from app.storage.catalog_models import (
 
 STATE_FILE: Final = "state.sqlite"
 REPORT_FILE: Final = "report.json"
+JOURNAL_FILE: Final = "journal.jsonl"
+INDEX_DIR: Final = "index"
+BASELINE_DIR: Final = "baseline"
+BASELINE_FILE: Final = "baseline.json"
+_INDEXABLE: Final = (VersionClass.INDEXABLE_CONFIRMED, VersionClass.INDEXABLE_PROVISIONAL)
 
 
 class ApplyError(Exception):
@@ -67,18 +82,26 @@ class EventResult(_Frozen):
     version_key: str | None
     path: str
     effective_from: str
-    outcome: str  # applied | already_present
+    outcome: str  # applied | already_present | duplicate_event
     notes: tuple[str, ...] = ()
+
+
+class IndexSummary(_Frozen):
+    identity: str
+    added: tuple[str, ...]  # version keys indexed by this run, in event order
+    removed: tuple[str, ...]  # version keys purged by this run
+    versions: int  # versions the index holds afterwards
 
 
 class ApplyResult(_Frozen):
     release: int
     name: str
-    outcome: str  # applied
+    outcome: str  # applied | unchanged
     checkpoint: str
     state_dir: str
     digest: str
     events: tuple[EventResult, ...]
+    index: IndexSummary | None = None
 
 
 def state_dir(state_root: Path, release: int) -> Path:
@@ -90,9 +113,14 @@ async def apply_release(
     *,
     state_root: Path,
     baseline_catalog: Path,
+    index: IndexOpener | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> ApplyResult:
-    """Apply the release in ``release_dir`` and publish ``state_root/release_N``."""
+    """Apply the release in ``release_dir`` and publish ``state_root/release_N``.
+
+    With ``index``, the previous state's index is copied and brought up to date in the same
+    publication. A state either continues the previous index or neither has one.
+    """
     release = load_release(release_dir)
     baseline = _baseline_digests(baseline_catalog)
     previous_dir = state_dir(state_root, release.number - 1)
@@ -100,11 +128,35 @@ async def apply_release(
     if not previous.is_file():
         raise ApplyError(f"release {release.number - 1} has not been applied in {state_root.name}")
     target = state_dir(state_root, release.number)
-    if target.exists():
-        raise ApplyError(f"{target.name} is already published")
+    run_id = uuid.uuid4().hex
 
-    staging = state_root / f".staging-release_{release.number}-{uuid.uuid4().hex[:8]}"
+    def journal(event: str, **detail: str) -> None:
+        path = state_root / JOURNAL_FILE
+        repair_journal(path)
+        append_journal(path, JournalEvent(run_id, release.name, event, now().isoformat(), detail))
+
+    if target.exists():
+        result = _replay(target, release, previous, baseline, indexed=index is not None)
+        journal("skipped")
+        return result
+
+    previous_index = (
+        state_root / BASELINE_DIR if release.number == 1 else previous_dir
+    ) / INDEX_DIR
+    if index is None and previous_index.is_dir():
+        raise ApplyError("the previous state has an index; apply this release with indexing")
+    if index is not None and not previous_index.is_dir():
+        raise ApplyError(
+            "there is no index to continue: build the baseline index first"
+            if release.number == 1
+            else f"release {release.number - 1} was applied with no index"
+        )
+
+    for leftover in state_root.glob(f".staging-release_{release.number}-*"):
+        shutil.rmtree(leftover)
+    staging = state_root / f".staging-release_{release.number}-{run_id[:8]}"
     staging.mkdir(parents=True)
+    journal("started")
     try:
         _copy_catalog(previous, staging / STATE_FILE)
         with VersionCatalog.open(staging / STATE_FILE) as catalog:
@@ -112,6 +164,11 @@ async def apply_release(
             with catalog.transaction():
                 events = _apply_events(catalog, release, recorded_at=now().isoformat())
             catalog.check_integrity()
+            additions, stale = _index_changes(catalog, events)
+        summary = None
+        if index is not None:
+            shutil.copytree(previous_index, staging / INDEX_DIR)
+            summary = await _update_index(staging / INDEX_DIR, index, additions, stale)
         result = ApplyResult(
             release=release.number,
             name=release.name,
@@ -120,13 +177,51 @@ async def apply_release(
             state_dir=target.as_posix(),
             digest=release.digest,
             events=events,
+            index=summary,
         )
         _write_report(staging, result)
+        _publish(staging, target)
+    except BaseException as error:
+        shutil.rmtree(staging, ignore_errors=True)
+        journal("failed", error_class=type(error).__name__, message=str(error))
+        raise
+    journal("processed")
+    return result
+
+
+async def build_baseline_index(
+    *, state_root: Path, baseline_catalog: Path, index: IndexOpener
+) -> IndexSummary:
+    """Index every indexable baseline version into ``state_root/baseline/index``, once."""
+    digests = list(_baseline_digests(baseline_catalog))
+    target = state_root / BASELINE_DIR
+    if target.exists():
+        held = json.loads((target / BASELINE_FILE).read_text(encoding="utf-8"))
+        if held["digests"] != digests:
+            raise ApplyError("the baseline index was built from a different baseline")
+        return IndexSummary.model_validate({**held["index"], "added": (), "removed": ()})
+
+    for leftover in state_root.glob(".staging-baseline-*"):
+        shutil.rmtree(leftover)
+    staging = state_root / f".staging-baseline-{uuid.uuid4().hex[:8]}"
+    staging.mkdir(parents=True)
+    try:
+        copy = staging / STATE_FILE
+        _copy_catalog(baseline_catalog, copy)
+        keys = select_versions(copy, include_provisional=True)
+        with VersionCatalog.open(copy) as catalog:
+            additions = {key: catalog.document(key) for key in keys}
+        copy.unlink()
+        summary = await _update_index(staging / INDEX_DIR, index, additions, ())
+        (staging / BASELINE_FILE).write_text(
+            json.dumps({"digests": digests, "index": summary.model_dump(mode="json")}, indent=2),
+            encoding="utf-8",
+        )
         _publish(staging, target)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
-    return result
+    return summary
 
 
 def _write_report(directory: Path, result: ApplyResult) -> None:
@@ -136,6 +231,94 @@ def _write_report(directory: Path, result: ApplyResult) -> None:
 def _publish(staging: Path, target: Path) -> None:
     """The single step that makes a state visible."""
     os.rename(staging, target)
+
+
+def _replay(
+    target: Path,
+    release: Release,
+    previous: Path,
+    baseline: tuple[str, str],
+    *,
+    indexed: bool,
+) -> ApplyResult:
+    """The published result of a release that is already applied; nothing is written."""
+    with VersionCatalog.open(target / STATE_FILE) as catalog:
+        history = catalog.releases()
+        held = [
+            (e.input_digest, e.plan_digest)
+            for e in catalog.events()
+            if e.kind is EventKind.BASELINE_SNAPSHOT
+        ]
+    if len(history) != release.number or history[-1].digest != release.digest:
+        raise ApplyError(f"{target.name} was already applied with different content")
+    earlier: tuple[AppliedRelease, ...] = ()
+    if release.number > 1:
+        with VersionCatalog.open(previous) as catalog:
+            earlier = catalog.releases()
+    if held != [baseline] or history[:-1] != earlier:
+        raise ApplyError(f"{target.name} was built on a different history")
+    if indexed and not (target / INDEX_DIR).is_dir():
+        raise ApplyError(f"{target.name} was published with no index")
+    report = target / REPORT_FILE
+    if not report.is_file():
+        raise ApplyError(f"{target.name} has no {REPORT_FILE}")
+    result = ApplyResult.model_validate_json(report.read_text(encoding="utf-8"))
+    return result.model_copy(update={"outcome": "unchanged"})
+
+
+# --- The index ------------------------------------------------------------------------------------
+
+
+def _index_changes(
+    catalog: VersionCatalog, events: tuple[EventResult, ...]
+) -> tuple[dict[str, ParsedDocument], tuple[str, ...]]:
+    """What the index must hold (delivered versions) and lose (versions with no copy left)."""
+    stale: list[str] = []
+    for result in events:
+        key = result.version_key
+        if result.action != ReleaseAction.DELETE.value or key is None or key in stale:
+            continue
+        stored = catalog.version(key)
+        assert stored is not None
+        if not any(
+            m.close_reason is not CloseReason.REMOVED_FROM_PATH and m.text_id == stored.text_id
+            for m in catalog.mappings_for(key)
+        ):
+            stale.append(key)
+    additions: dict[str, ParsedDocument] = {}
+    for result in events:
+        key = result.version_key
+        # A repeat delivery counts too: its version may have been purged by an earlier DELETE.
+        if result.action != ReleaseAction.UPSERT.value or result.outcome == "duplicate_event":
+            continue
+        assert key is not None
+        stored = catalog.version(key)
+        assert stored is not None
+        document = catalog.document(key)
+        if key not in stale and classify_version(stored.record.identity_state, document) in (
+            _INDEXABLE
+        ):
+            additions[key] = document
+    return additions, tuple(stale)
+
+
+async def _update_index(
+    directory: Path,
+    opener: IndexOpener,
+    additions: dict[str, ParsedDocument],
+    stale: tuple[str, ...],
+) -> IndexSummary:
+    async with opener(directory) as index:
+        removed = [key for key in stale if await index.remove(key)]
+        held = set(index.versions())
+        for key, document in additions.items():
+            await index.add(key, document)  # an unchanged, indexed version costs nothing
+        return IndexSummary(
+            identity=index.identity,
+            added=tuple(key for key in additions if key not in held),
+            removed=tuple(removed),
+            versions=len(index.versions()),
+        )
 
 
 # --- The previous state ---------------------------------------------------------------------------
@@ -195,6 +378,10 @@ def _apply_events(
     results = []
     key: str | None
     for line, event in enumerate(release.events, start=1):
+        duplicate = _duplicate(catalog, event)
+        if duplicate is not None:
+            results.append(duplicate)
+            continue
         if event.action is ReleaseAction.UPSERT:
             key, outcome, notes = _upsert(catalog, release, event, recorded_at)
         elif event.action is ReleaseAction.RETIRE:
@@ -229,6 +416,25 @@ def _apply_events(
 
 def _event_digest(event: ReleaseEvent) -> str:
     return hashlib.sha256(event.model_dump_json().encode("utf-8")).hexdigest()
+
+
+def _duplicate(catalog: VersionCatalog, event: ReleaseEvent) -> EventResult | None:
+    """The result of an event that was applied before, or ``None`` when it is new."""
+    held = catalog.event(event.event_id)
+    if held is None:
+        return None
+    if held.input_digest != _event_digest(event):
+        raise ApplyError(f"{event.event_id}: this event_id was already used for another change")
+    applied = next(e for e in catalog.release_events() if e.event_id == event.event_id)
+    return EventResult(
+        event_id=event.event_id,
+        action=event.action.value,
+        version_key=applied.version_key,
+        path=applied.path,
+        effective_from=applied.effective_from,
+        outcome="duplicate_event",
+        notes=(f"already applied by release {applied.release}",),
+    )
 
 
 def _record_event(

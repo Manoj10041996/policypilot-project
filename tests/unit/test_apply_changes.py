@@ -4,11 +4,14 @@ Everything runs on the synthetic corpus of ``release_builders``; the real catalo
 baseline and the real eligibility engine reads the published states.
 """
 
+import shutil
 from datetime import date
 from pathlib import Path
 
 import pytest
 
+from app.ingestion.sample_indexing import read_journal
+from app.lifecycle import apply as apply_module
 from app.lifecycle.apply import ApplyError, ApplyResult, apply_release
 from app.lifecycle.eligibility import Reason, evaluate
 from app.lifecycle.facts import BASELINE, Checkpoint
@@ -407,6 +410,155 @@ def test_an_unclear_retirement_or_deletion_rejects_the_release(
         apply(one_event(releases, event), state_root, baseline)
 
     assert published(state_root) == []
+
+
+# --- replay and recovery --------------------------------------------------------------------------
+
+
+def state_bytes(state_root: Path, release: int) -> bytes:
+    return (state_root / f"release_{release}" / "state.sqlite").read_bytes()
+
+
+def journal(state_root: Path) -> list[tuple[str, str]]:
+    return [(e.version_key, e.event) for e in read_journal(state_root / "journal.jsonl")]
+
+
+def leftovers(state_root: Path) -> list[str]:
+    return sorted(p.name for p in state_root.glob(".staging-*"))
+
+
+ONE, TWO = "release-01_2026-11-25", "release-02_2026-11-27"
+
+
+def test_replaying_a_published_release_writes_nothing(
+    releases: Path, state_root: Path, baseline: Path
+) -> None:
+    directory = build.release_one(releases)
+    first = apply(directory, state_root, baseline)
+    before = state_bytes(state_root, 1)
+
+    again = apply(directory, state_root, baseline)
+
+    assert again.outcome == "unchanged"
+    assert again.events == first.events
+    assert state_bytes(state_root, 1) == before
+    assert journal(state_root)[-1] == (ONE, "skipped")
+
+
+def test_an_earlier_release_can_be_replayed_after_a_later_one(
+    releases: Path, state_root: Path, baseline: Path
+) -> None:
+    apply_two(releases, state_root, baseline)
+
+    assert apply(releases / ONE, state_root, baseline).outcome == "unchanged"
+
+
+def test_changed_content_under_an_applied_release_is_refused(
+    releases: Path, state_root: Path, baseline: Path
+) -> None:
+    apply(build.release_one(releases), state_root, baseline)
+    before = state_bytes(state_root, 1)
+    data = build.page(build.BULLETIN, 1, "Different.")
+    changed = build.write_release(
+        releases / "other",
+        ONE,
+        [build.upsert("evt_2", build.BULLETIN, 1, "2026-11-25", build.BULLETIN_PATH, data)],
+    )
+
+    with pytest.raises(ApplyError, match="different content"):
+        apply(changed, state_root, baseline)
+
+    assert state_bytes(state_root, 1) == before
+
+
+def test_a_state_built_on_a_rebuilt_earlier_state_is_not_called_unchanged(
+    releases: Path, state_root: Path, baseline: Path
+) -> None:
+    apply_two(releases, state_root, baseline)
+    shutil.rmtree(state_root / "release_1")
+    data = build.page(build.BULLETIN, 1, "Different.")
+    rebuilt = build.write_release(
+        releases / "other",
+        ONE,
+        [build.upsert("evt_2", build.BULLETIN, 1, "2026-11-25", build.BULLETIN_PATH, data)],
+    )
+    apply(rebuilt, state_root, baseline)
+
+    with pytest.raises(ApplyError, match="different history"):
+        apply(releases / TWO, state_root, baseline)
+
+
+@pytest.mark.parametrize("step", ["_delete", "_write_report", "_publish"])
+def test_an_interrupted_release_leaves_the_previous_state_and_a_rerun_finishes_it(
+    releases: Path,
+    state_root: Path,
+    baseline: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+) -> None:
+    apply(build.release_one(releases), state_root, baseline)
+    second = build.release_two(releases)
+    before = state_bytes(state_root, 1)
+
+    def crash(*args: object, **kwargs: object) -> None:
+        raise OSError("interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(apply_module, step, crash)
+        with pytest.raises(OSError, match="interrupted"):
+            apply(second, state_root, baseline)
+
+    assert published(state_root) == ["release_1"]
+    assert state_bytes(state_root, 1) == before
+    assert leftovers(state_root) == []
+
+    assert apply(second, state_root, baseline).outcome == "applied"
+    assert [e for e in journal(state_root) if e[0] == TWO] == [
+        (TWO, "started"),
+        (TWO, "failed"),
+        (TWO, "started"),
+        (TWO, "processed"),
+    ]
+
+
+def test_a_staging_folder_left_by_a_killed_run_is_discarded(
+    releases: Path, state_root: Path, baseline: Path
+) -> None:
+    stale = state_root / ".staging-release_1-deadbeef"
+    stale.mkdir(parents=True)
+    (stale / "state.sqlite").write_bytes(b"half written")
+
+    assert apply(build.release_one(releases), state_root, baseline).outcome == "applied"
+    assert leftovers(state_root) == []
+
+
+def test_an_event_delivered_again_in_a_later_release_changes_nothing(
+    releases: Path, state_root: Path, baseline: Path
+) -> None:
+    apply(build.release_one(releases), state_root, baseline)
+    bulletin = build.page(build.BULLETIN, 1, "Threshold raised.")
+    event = build.upsert("evt_2", build.BULLETIN, 1, "2026-11-25", build.BULLETIN_PATH, bulletin)
+    second = build.write_release(releases, TWO, [event])
+
+    result = apply(second, state_root, baseline)
+
+    assert [e.outcome for e in result.events] == ["duplicate_event"]
+    with VersionCatalog.open(state_root / "release_2" / "state.sqlite") as catalog:
+        assert len(catalog.versions(build.BULLETIN)) == 1
+        assert len(catalog.release_events()) == 2
+    assert reasons(state_root, 2, date(2026, 11, 25))[OB1] is Reason.ELIGIBLE
+
+
+def test_a_reused_event_id_with_other_content_is_refused(
+    releases: Path, state_root: Path, baseline: Path
+) -> None:
+    apply(build.release_one(releases), state_root, baseline)
+    second = build.write_release(
+        releases, TWO, [build.delete("evt_2", "2026-11-25", "wiki/x.html")]
+    )
+
+    with pytest.raises(ApplyError, match="already used"):
+        apply(second, state_root, baseline)
 
 
 # --- a version delivered again under a new event ------------------------------------------------
