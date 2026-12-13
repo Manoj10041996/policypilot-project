@@ -9,6 +9,7 @@ never the real Pinecone/Neo4j adapters (those are live-only, Task 17/18).
 """
 
 import json
+from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -709,18 +710,60 @@ def test_dry_run_empirical_reference_comes_from_the_ledger_and_the_accepted_mani
     assert Decimal(reference["projected_usd"]) == Decimal("0.03") * report["total_chunks"]
 
 
-def test_all_execute_is_blocked_until_task_11_is_complete(
+def test_the_normalization_gate_can_still_be_closed(
     ready: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     catalog, readiness = ready
-    monkeypatch.setenv(EXECUTION_GATE, EXECUTION_GATE_VALUE)
-    monkeypatch.setenv("POLICYPILOT_MAX_RUN_COST_USD", "1000")
-    code = main([*all_dry_run_args(catalog, readiness), "--execute"])
-    assert code == 2
+    monkeypatch.setattr(ingest_module, "NORMALIZATION_READY", False)
+    assert main([*all_dry_run_args(catalog, readiness), "--execute"]) == 2
     assert "Task 11" in capsys.readouterr().err
 
 
-def test_all_execute_needs_the_exact_plan_hash_even_after_task_11(
+def _without_normalization(report: dict[str, Any]) -> str:
+    del report["normalization"]
+    return json.dumps(report)
+
+
+def _with(field: str, value: Any) -> Callable[[dict[str, Any]], str]:
+    def change(report: dict[str, Any]) -> str:
+        report["normalization"][field] = value
+        return json.dumps(report)
+
+    return change
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        _without_normalization,  # a report written before Task 11
+        _with("rules_version", "nfc-typography/0"),  # other rules
+        _with("failures", ["wiki/OpsWiki/a.html"]),
+        _with("content_digest", "0" * 64),  # stale: not what the catalog gives now
+        lambda report: "{ not json",
+        lambda report: "[]",
+    ],
+    ids=["missing", "old-rules", "failures", "stale", "malformed", "wrong-shape"],
+)
+def test_an_unusable_readiness_report_fails_closed(
+    clean_root: Path,
+    ready: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    damage: Callable[[dict[str, Any]], str],
+) -> None:
+    catalog, readiness = ready
+    assert main(validate_args(clean_root, catalog, readiness)) == 0
+    stored = json.loads(readiness.read_text(encoding="utf-8"))
+    readiness.write_text(damage(stored), encoding="utf-8")
+    monkeypatch.setenv(EXECUTION_GATE, EXECUTION_GATE_VALUE)
+    monkeypatch.setenv("POLICYPILOT_MAX_RUN_COST_USD", "1000")
+    capsys.readouterr()
+    for arguments in ([], ["--execute", "--approve-plan", "0" * 64]):
+        assert main([*all_dry_run_args(catalog, readiness), *arguments]) == 2
+        assert "--validate" in capsys.readouterr().err
+
+
+def test_all_execute_stays_blocked_after_the_gate_opens(
     clean_root: Path,
     ready: tuple[Path, Path],
     monkeypatch: pytest.MonkeyPatch,
@@ -732,7 +775,7 @@ def test_all_execute_needs_the_exact_plan_hash_even_after_task_11(
     main(all_dry_run_args(catalog, readiness))
     plan_hash = json.loads(capsys.readouterr().out)["plan_hash"]
 
-    monkeypatch.setattr(ingest_module, "NORMALIZATION_READY", True)
+    assert ingest_module.NORMALIZATION_READY  # Task 11 opened this gate and no other
     monkeypatch.setenv(EXECUTION_GATE, EXECUTION_GATE_VALUE)
     monkeypatch.setenv("POLICYPILOT_MAX_RUN_COST_USD", "1000")
     base = [*all_dry_run_args(catalog, readiness), "--execute"]

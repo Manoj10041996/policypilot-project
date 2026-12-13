@@ -51,6 +51,7 @@ from app.ingestion.catalog_build import (
     VersionClass,
     catalog_baseline_digests,
     corpus_readiness,
+    normalization_report,
     select_versions,
 )
 from app.ingestion.chunking import ChunkConfig
@@ -91,9 +92,10 @@ from app.storage.lightrag_stores import (
 )
 
 # Task 11 (normalization and fingerprinting) is mandatory before full-corpus retrieval indexing
-# (CLAUDE.md section 9). Whoever completes Task 11 flips this; nothing else enables ``--all
-# --execute``, which additionally needs an approved plan hash and its own wiring.
-NORMALIZATION_READY: bool = False
+# (CLAUDE.md section 9). It is complete, so this gate is open; the readiness report must carry a
+# current normalization result. This enables no run: ``--all --execute`` still needs an approved
+# plan hash, and its wiring and budget are a separate, unapproved increment.
+NORMALIZATION_READY: bool = True
 EXECUTION_GATE = "SAMPLE_INDEXING_EXECUTE"
 EXECUTION_GATE_VALUE = "task19"
 DEFAULT_WORKSPACE = "task19sample"
@@ -751,17 +753,34 @@ def _load_readiness(path: Path, catalog_path: Path) -> dict[str, Any]:
     """The stored ``--validate`` report, refused unless it is clean and for this exact catalog."""
     if not path.is_file():
         raise ConfigurationError(f"no readiness report at {path}; run --validate first")
-    stored: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-    if not stored.get("ok"):
+    try:
+        stored = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        stored = None
+    if not isinstance(stored, dict):
+        raise ConfigurationError("the readiness report cannot be read; rerun --validate")
+    if stored.get("ok") is not True:
         raise ConfigurationError(
             "the readiness report is not clean (parser problems or an unreconciled inventory); "
             "fix the cause and rerun --validate"
         )
     held = catalog_baseline_digests(catalog_path)
-    recorded = stored["baseline"]
-    if held is None or (recorded["catalog_input_digest"], recorded["catalog_plan_digest"]) != held:
+    recorded = stored.get("baseline")
+    if (
+        held is None
+        or not isinstance(recorded, dict)
+        or (recorded.get("catalog_input_digest"), recorded.get("catalog_plan_digest")) != held
+    ):
         raise ConfigurationError(
             "the readiness report was made for a different catalog baseline; rerun --validate"
+        )
+    # Recomputed, not trusted: a report from other rules, with failures, without this section or
+    # no longer matching the catalog's text is refused.
+    with VersionCatalog.open(catalog_path) as catalog:
+        current = normalization_report(catalog)
+    if not current.accounted or stored.get("normalization") != current.model_dump(mode="json"):
+        raise ConfigurationError(
+            "the readiness report has no current, clean normalization result; rerun --validate"
         )
     return stored
 
@@ -989,9 +1008,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise ConfigurationError("--include-provisional is only meaningful with --all")
         if args.all and args.execute and not NORMALIZATION_READY:
             raise ConfigurationError(
-                "full-corpus --execute is blocked: Task 11 (normalization and fingerprinting) "
-                "is not complete, and full paid ingestion needs a separate compatibility and "
-                "budget approval; run --all --dry-run to review the plan"
+                "full-corpus --execute is blocked: the Task 11 normalization gate is closed, and "
+                "full paid ingestion needs a separate compatibility and budget approval; run "
+                "--all --dry-run to review the plan"
             )
         chunk_config = ChunkConfig(
             target_chars=args.chunk_target_chars, overlap_chars=args.chunk_overlap_chars
