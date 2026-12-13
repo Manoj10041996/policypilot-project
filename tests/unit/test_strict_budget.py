@@ -186,3 +186,63 @@ def test_a_ledger_written_without_reservations_totals_as_before(tmp_path: Path) 
     old = [{"estimated_cost": "0.5", "actual_cost": "0.2"}, {"estimated_cost": "0.3"}]
     ledger.write_text("".join(json.dumps(r) + "\n" for r in old), encoding="utf-8")
     assert load_total_spent(ledger) == Decimal("0.5")
+
+
+class Hung(Client):
+    """A provider that accepts a request and never finishes it."""
+
+    async def create(self, **_: Any) -> Any:
+        self.sent += 1
+        await asyncio.sleep(3600)
+
+    async def embed(self, **_: Any) -> Any:
+        self.sent += 1
+        await asyncio.sleep(3600)
+
+
+def test_a_request_that_never_completes_is_cut_off_retried_and_stays_charged(
+    tmp_path: Path,
+) -> None:
+    # The HTTP library's timeout is per read, so only a deadline bounds the whole request.
+    ledger, client = tmp_path / "usage.jsonl", Hung()
+    budget = RunBudget(cap=Decimal("10"))
+    call = make_chat_func(
+        client,
+        model=MODEL,
+        budget=budget,
+        max_retries=1,
+        timeout=0.02,
+        max_output_tokens=1,
+        usage_log=ledger,
+        strict=True,
+        output_token_param="max_completion_tokens",
+    )
+
+    async def bounded() -> Any:
+        return await asyncio.wait_for(call("x", system_prompt=SYSTEM), 5)
+
+    with pytest.raises(TransientAPIError, match="no response within"):
+        run_async(bounded())
+    assert client.sent == 2
+    assert load_total_spent(ledger) == budget.spent > 0
+
+
+def test_a_hung_embedding_request_is_cut_off_too(tmp_path: Path) -> None:
+    ledger, client = tmp_path / "usage.jsonl", Hung()
+    embed = make_embedding_func(
+        client,
+        model="text-embedding-3-large",
+        dimensions=8,
+        budget=RunBudget(cap=Decimal("10")),
+        max_retries=0,
+        timeout=0.02,
+        usage_log=ledger,
+        strict=True,
+    )
+
+    async def bounded() -> Any:
+        return await asyncio.wait_for(embed.func(["x"]), 5)
+
+    with pytest.raises(TransientAPIError, match="no response within"):
+        run_async(bounded())
+    assert load_total_spent(ledger) > 0

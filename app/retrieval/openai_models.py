@@ -13,6 +13,7 @@ than guessing a number: as of this task, no verified price exists for the candid
 model, so no chat call can be budgeted — and so none can be issued — until one is supplied.
 """
 
+import asyncio
 import json
 import math
 import os
@@ -191,6 +192,20 @@ def build_extraction_prompt(approved: ApprovedText) -> str:
     return EXTRACTION_PROMPT_TEMPLATE.format(chunk_text=approved.text)
 
 
+BACKOFF_SECONDS: Final = 0.5  # doubled after each failed attempt
+# Slowest output rate a chat request is given time for, on top of the configured timeout.
+_OUTPUT_TOKENS_PER_SECOND: Final = 50
+
+
+async def _within[T](seconds: float, request: Awaitable[T]) -> T:
+    """A deadline for the whole request. The HTTP library's timeout applies to each read, so a
+    response that never completes would otherwise hang for as long as the caller allows."""
+    try:
+        return await asyncio.wait_for(request, seconds)
+    except TimeoutError as error:
+        raise TransientAPIError(f"no response within {seconds:g}s") from error
+
+
 async def call_with_retries[T](
     func: Callable[[], Awaitable[T]], *, max_retries: int, description: str
 ) -> T:
@@ -202,6 +217,7 @@ async def call_with_retries[T](
         except TransientAPIError:
             if attempt >= max_retries:
                 raise
+            await asyncio.sleep(BACKOFF_SECONDS * 2**attempt)
             attempt += 1
 
 
@@ -363,9 +379,14 @@ def make_embedding_func(
             nonlocal attempts
             attempts += 1
             try:
-                return await client.embeddings.create(
-                    model=model, input=texts, dimensions=dimensions, timeout=timeout
+                return await _within(
+                    timeout,
+                    client.embeddings.create(
+                        model=model, input=texts, dimensions=dimensions, timeout=timeout
+                    ),
                 )
+            except TransientAPIError:
+                raise
             except Exception as error:  # noqa: BLE001 - the SDK's own errors become transient here
                 raise TransientAPIError(str(error)) from error
 
@@ -496,13 +517,18 @@ def make_chat_func(
             nonlocal attempts
             attempts += 1
             try:
-                return await client.chat.completions.create(
-                    model=model,
-                    messages=messages,
-                    timeout=timeout,
-                    **{output_token_param: output_limit},
-                    **extra,
+                return await _within(
+                    timeout + output_limit / _OUTPUT_TOKENS_PER_SECOND,
+                    client.chat.completions.create(
+                        model=model,
+                        messages=messages,
+                        timeout=timeout,
+                        **{output_token_param: output_limit},
+                        **extra,
+                    ),
                 )
+            except TransientAPIError:
+                raise
             except Exception as error:  # noqa: BLE001
                 raise TransientAPIError(str(error)) from error
 
@@ -643,11 +669,14 @@ async def check_chat_availability(
     messages = [{"role": "user", "content": _PROBE_PROMPT}]
 
     async def attempt(param_name: str) -> Any:
-        return await client.chat.completions.create(
-            model=model,
-            messages=messages,
-            timeout=timeout,
-            **{param_name: max_probe_tokens},
+        return await _within(
+            timeout,
+            client.chat.completions.create(
+                model=model,
+                messages=messages,
+                timeout=timeout,
+                **{param_name: max_probe_tokens},
+            ),
         )
 
     def reserve_on_disk() -> UsageRecord:
