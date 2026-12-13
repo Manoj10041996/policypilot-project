@@ -288,6 +288,17 @@ class LeftOut:
         return text
 
 
+def _provisional_note(spans: Sequence[EvidenceSpan]) -> str:
+    """Said whenever a quoted version's place in time is not confirmed."""
+    versions = sorted({f"{s.doc_id} v{s.version}" for s in spans if s.provisional})
+    if not versions:
+        return ""
+    return (
+        f"\n\nProvisional: for {', '.join(versions)}, the version's identity or validity dates "
+        "rest on a single source or an inference, not on agreeing registry and document evidence."
+    )
+
+
 def _citation(span: EvidenceSpan) -> Citation:
     assert span.doc_id is not None and span.version is not None
     return Citation(doc_id=span.doc_id, version=span.version, quote=span.text)
@@ -307,6 +318,7 @@ def quoted_answer(
 ) -> AnswerResponse:
     """The accepted passages, word for word, each under its source."""
     lines = [f"The evidence in force on {resolved.as_of} states:"]
+    quoted: list[EvidenceSpan] = []
     citations: list[Citation] = []
     used: list[RegulationEvidence] = []
     for span in spans:
@@ -319,6 +331,7 @@ def quoted_answer(
             lines.append("Further passages are omitted for length.")
             break
         lines.append(line)
+        quoted.append(span)
         if span.source is SpanSource.DOCUMENT:
             citations.append(_citation(span))
         else:
@@ -334,7 +347,7 @@ def quoted_answer(
     if citations:
         lines.append("Procedure quotes state bank practice, not legal limits.")
     return _answered(
-        "\n\n".join(lines) + left_out.note(),
+        "\n\n".join(lines) + _provisional_note(quoted) + left_out.note(),
         resolved,
         citations=tuple(citations),
         tool_evidence=tuple(_regulation_tool(e) for e in used),
@@ -353,7 +366,7 @@ def conflict_answer(
     ]
     return refusal(
         RefusalReason.UNRESOLVED_CONFLICT,
-        "\n\n".join(lines)[:MAX_ANSWER_CHARS] + left_out.note(),
+        "\n\n".join(lines)[:MAX_ANSWER_CHARS] + _provisional_note(spans) + left_out.note(),
         resolved,
         citations=tuple(_citation(s) for s in spans),
     )

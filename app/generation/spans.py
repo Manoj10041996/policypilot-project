@@ -52,6 +52,7 @@ class EvidenceSpan(BaseModel):
     version: int | None = None
     version_key: str | None = None
     reg_ref: str | None = None
+    provisional: bool = False  # from a version whose validity or identity is not confirmed
 
 
 def looks_like_instruction(text: str) -> bool:
@@ -136,6 +137,7 @@ def document_spans(context: AnswerContext, source: CanonicalSource) -> tuple[Evi
                         doc_id=chunk.doc_id,
                         version=chunk.version,
                         version_key=chunk.version_key,
+                        provisional=chunk.provisional,
                     )
                 )
     return tuple(spans)

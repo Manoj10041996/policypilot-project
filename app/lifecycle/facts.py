@@ -54,9 +54,15 @@ BASELINE = Checkpoint(0)
 
 
 class Evidence(StrEnum):
-    """Whether a date fact is established, or only a candidate that must stay unresolved."""
+    """How well a date fact is supported.
+
+    ``PROVISIONAL`` (one source, or an inference) dates a version exactly as ``ESTABLISHED`` does
+    but stays marked, so it is never presented as confirmed. ``UNVERIFIED`` is only a candidate
+    and leaves the boundary unresolved.
+    """
 
     ESTABLISHED = "established"
+    PROVISIONAL = "provisional"
     UNVERIFIED = "unverified"
 
 
@@ -196,6 +202,8 @@ class ValidityEnd(_VersionFact):
 @dataclass(frozen=True, kw_only=True, slots=True)
 class OpenEnd(_VersionFact):
     """It is established that no end of validity was known when this fact was recorded."""
+
+    evidence: Evidence = Evidence.ESTABLISHED
 
 
 LifecycleFact = (

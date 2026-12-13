@@ -123,8 +123,16 @@ def end(
     )
 
 
-def open_end(version_key: str, *, at: Checkpoint = BASELINE) -> OpenEnd:
-    return OpenEnd(fact_id=_next_id("open"), known_at=at, basis="test", version_key=version_key)
+def open_end(
+    version_key: str, *, at: Checkpoint = BASELINE, evidence: Evidence = Evidence.ESTABLISHED
+) -> OpenEnd:
+    return OpenEnd(
+        fact_id=_next_id("open"),
+        known_at=at,
+        basis="test",
+        version_key=version_key,
+        evidence=evidence,
+    )
 
 
 def remove_source(version_key: str, source_id: str, *, at: Checkpoint) -> SourceRemoved:

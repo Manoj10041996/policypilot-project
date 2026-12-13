@@ -228,6 +228,28 @@ codes: 0 recorded or unchanged, 2 unusable input/configuration/catalog, 3 differ
 already recorded. At reference commit `799585d`, with the local OCR transcripts, the build takes
 about 90 s and the catalog is about 36 MB.
 
+## Lifecycle coverage (offline)
+
+Needs the version catalog. Derives, for every baseline version, when it applies, and writes why.
+
+```powershell
+uv run --locked python -m scripts.lifecycle_report --as-of 2022-01-01 --as-of 2026-11-24
+```
+
+The report (`artifacts/lifecycle/coverage.json`, Git-ignored) puts each of the 338 versions in one
+category and lists all 364 files. At reference commit `799585d`: **98 confirmed**, **211
+provisional**, **27 unresolved**, **2 blocked** (the `DOP-210@v2` and `DOP-211@v2` collisions).
+
+- A start date stated by both registry and document is confirmed; by only one, provisional.
+- An end comes from what a document states (a `Supersedes` or `Replaces` row, a dated expiry or
+  withdrawal); or, always provisional, from the registry marking a version superseded when the
+  next version of the same document starts later; or it is open when the status is active or
+  final and nothing contradicts it. Otherwise it is unknown, and the version is never evidence.
+
+Provisional versions are used, and an answer that quotes one says so. Version numbers, file dates
+and "newest" decide nothing. The rules read wording: an unusually phrased withdrawal could be
+missed, and a wrong registry date would be trusted as provisional.
+
 ## Change releases (offline)
 
 Needs the version catalog above. Releases apply in order, each to a copy of the previous state.

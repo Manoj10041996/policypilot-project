@@ -2,11 +2,12 @@
 
 Every release fact is learned at its release's checkpoint, so a question asked at an earlier
 checkpoint never sees it. A version's validity starts at the event's ``effective_from``, which may
-be later than the release itself. Baseline facts are derived only for the document families the
-releases touch; other families have no facts and stay ineligible.
+be later than the release itself. Baseline facts are the corpus-wide derivation of
+``app.lifecycle.baseline``, read from what the baseline event recorded; release events are added
+on top and never change how the baseline facts are derived.
 """
 
-from app.lifecycle.baseline import derive_family_facts, read_family_inventory
+from app.lifecycle.baseline import derive_baseline_facts, read_baseline_inventory
 from app.lifecycle.facts import (
     BASELINE,
     Checkpoint,
@@ -23,7 +24,7 @@ from app.lifecycle.facts import (
 )
 from app.lifecycle.releases import ReleaseAction, ReleaseEvent
 from app.storage.catalog import VersionCatalog
-from app.storage.catalog_models import EventKind, StoredReleaseEvent
+from app.storage.catalog_models import StoredReleaseEvent
 
 
 def state_checkpoint(catalog: VersionCatalog) -> Checkpoint:
@@ -37,18 +38,10 @@ def state_facts(catalog: VersionCatalog) -> tuple[LifecycleFact, ...]:
     applied = [
         (row, ReleaseEvent.model_validate_json(row.event_json)) for row in catalog.release_events()
     ]
-    touched: set[str] = set()
-    for row, event in applied:
-        if row.version_key is not None:
-            touched.add(row.version_key.partition("@")[0])
-        if event.supersedes is not None:
-            touched.add(event.supersedes.doc_id)
-    baseline = {e.event_id for e in catalog.events() if e.kind is EventKind.BASELINE_SNAPSHOT}
-
+    inventory = read_baseline_inventory(catalog)
     facts: list[LifecycleFact] = []
-    for doc_id in sorted(touched):
-        if any(v.first_event_id in baseline for v in catalog.versions(doc_id)):
-            facts.extend(derive_family_facts(read_family_inventory(catalog, doc_id)).facts)
+    if inventory.versions:
+        facts.extend(derive_baseline_facts(inventory).facts)
     for row, event in applied:
         facts.extend(_event_facts(catalog, row, event))
     return tuple(facts)
