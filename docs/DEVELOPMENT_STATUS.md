@@ -1,6 +1,7 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-12 (Phase 7 — change releases, offline: merged into `main` as `076d547`,
+Last verified: 2026-12-13 (Phase 8 slice 1 — evaluation **infrastructure** complete, offline;
+the AI evaluation itself has **not** been run and no answer accuracy is known; see Phase 8 below. Previous: 2026-12-12, Phase 7 — change releases, offline: merged into `main` as `076d547`,
 pushed; CI run 49072743788 success; `scripts.ask` does not read release states yet; see Phase 7
 below. Previous: Phase 6 — agent and answers, first slice: merged into `main`; one live
 smoke test of each model route passed from `2a4e95d`; see Phase 6 below. Previous: baseline lifecycle pilot, **CPS-SOP-211 v1/v2 only**: commit
@@ -1197,6 +1198,65 @@ no paid or live call, and three defaults (D166, D167, D168). Decisions D164–D1
    reading a release state; `submission/changes_applied.md`; the CLAUDE.md section 9 starter-state
    text.
 
+### Phase 8, slice 1 — evaluation scoring and runner (branch `feat/evaluation-scoring`)
+
+| Item | State |
+|:--|:--|
+| Evaluation infrastructure (runner, scorer, reports, offline tests) | **complete** |
+| AI evaluation of the system (paid retrieval and generation runs) | **not run** |
+| Official checkpoints `baseline`, `release_1..3` | **not run**; refused until the blockers below are fixed |
+| Answer accuracy | **unknown**: no answered question has been judged |
+
+Scope approved by the user: scoring and runner only, offline; no paid call, ingestion or change of
+architecture. Decisions D171–D175.
+
+1. **`scripts/run_evaluation.py`** runs the public questions through `answer_question`.
+   **`app/evaluation/`** adds `runner.py` (selection, state gates, outcomes, usage, latency),
+   `scoring.py`, `gold.py` (answers, read only after the run), `records.py` and `reporting.py`
+   (metrics by type, comparison of runs, review sheet).
+2. **Production changes, no behaviour change:** `runtime.py` and `graph.py` name three failure
+   messages so a failed tool or model is not scored as a refusal; `SettingsServices` takes the
+   usage-log path.
+3. **Scorer corrected before any result was reported:** the question file writes `1005.11(c)(2)`,
+   the application `12 CFR 1005.11(c)(2)`; every reference was first counted as wrong.
+
+**First development results** (no model call; development split; not a system score):
+
+| Measure | `database` (5) | All types (83) |
+|:--|:--|:--|
+| Ran / not run (needs a paid call) | 5 / 0 | 6 / 77 |
+| Judged correct or incorrect | 0 (5 unverified) | 0 (5 unverified, 1 incorrect refusal) |
+| Expected case tool used | 5 of 5 | 5 of 5 |
+| Every expected figure present (hint only) | 0 of 5 | 0 of 5 |
+| Regulation references equal | 1 of 5 | 1 of 5 |
+| Expected document cited | 0 of 5 | 0 of 6 |
+
+**Observed answer gaps** (development questions, not yet fixed): the answers omit the elapsed
+business-day count and the statement date; they give no direct yes or no; provisional-credit
+answers say `compliance undetermined` where the expected answer decides (no verified operating
+calendar); regulation references often sit one paragraph level deeper than expected; no
+procedure is cited. None of these is fixed in this slice.
+
+**Remaining integration blockers.** Official checkpoints are refused until these are done:
+
+| Blocker | Effect |
+|:--|:--|
+| Task 11 (normalization and fingerprinting) is not implemented | required before full indexing |
+| Lifecycle facts exist only for `CPS-SOP-211` and families a release touches | other versions are excluded from retrieval |
+| Full-corpus `--all --execute` is not wired and needs a budget above the $1.00 cap | 77 of 83 development questions cannot run; 109 of 117 use the document route, which holds two versions |
+| `scripts.ask` and the runner read the baseline only; no index of release content | `release_1..3` cannot be measured |
+| Deadline questions without a case number take the document route (all 8 `deadline_calc`) | the calculator is never called for them |
+
+**Limits of the scorer.** Correctness and quote support need a person (`review.csv`, development
+questions only, so held-out answers stay unverified); `key_facts` is a hint; temporal leakage,
+retrieval Recall@k/MRR/nDCG, Pinecone read units and provider billing are not measured; a paid
+run's estimate is not a guaranteed bound.
+
+**Verification (2026-12-13, Windows, on the branch's working tree):** `uv run --locked python -m
+scripts.check` completed in one run: format, lint, strict types and tests pass; **2760 passed,
+11 skipped, 23 deselected** (live and `ocr`), one known FastAPI `DeprecationWarning`, about 32
+minutes. Not run: Linux CI, live and `ocr` tests, any paid call or paid evaluation.
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -1372,6 +1432,11 @@ no paid or live call, and three defaults (D166, D167, D168). Decisions D164–D1
 | D168 | Releases are indexed offline only (hash embeddings, no extraction); no paid or live call (user decision) | Proves index maintenance without spending |
 | D169 | An unclear target, a future-dated DELETE, other content under a known identity, or a new supersession on a repeat delivery rejects the whole release | Reported rather than guessed |
 | D170 | A file-backed LightRAG instance starts through the guard module and only with a local graph store | Keeps D163: one module starts stores |
+| D171 | An answered question is `unverified` until a person judges it; code decides only refusals, dates, citations, quotes, references and tool use | Matching figures does not prove an answer (evaluation rules §3) |
+| D172 | A question that needs a paid call, budget or missing setup is `not run`, and a failed tool or model is an `execution error`; neither counts as a refusal | A refusal is a claim about the evidence |
+| D173 | `dev` runs development questions only; other checkpoints run all 117, take no filter and are refused unless corpus, release state and answer path match | Fail closed; held-out data is not used for diagnosis |
+| D174 | Official checkpoints are compared only under one configuration (code, models, prompt, limits, prices); development runs name the differences | Never mix run configurations, but a fix needs a regression check |
+| D175 | Evaluation turns live regulation APIs off | Reproducible, and no network call without `--allow-paid` |
 
 ## 5. Verification results
 

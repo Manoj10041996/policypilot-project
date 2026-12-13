@@ -25,6 +25,12 @@ from app.tools.regulations import RegulationSourceError
 
 logger = logging.getLogger(__name__)
 
+# Named so that evaluation can tell a failure from a considered refusal.
+STEP_LIMIT_MESSAGE: Final = "The step limit was reached before an answer was supported."
+TOOL_FAILURE_MESSAGE: Final = (
+    "A required tool or data source failed, so the question cannot be answered."
+)
+
 _TOOL_ERRORS: Final = (
     OSError,  # includes TimeoutError
     sqlite3.Error,
@@ -52,17 +58,9 @@ async def answer_question(
                 {"recursion_limit": services.settings.max_agent_steps + 1},
             )
     except GraphRecursionError:
-        return refusal(
-            RefusalReason.MISSING_EVIDENCE,
-            "The step limit was reached before an answer was supported.",
-            explicit,
-        )
+        return refusal(RefusalReason.MISSING_EVIDENCE, STEP_LIMIT_MESSAGE, explicit)
     except _TOOL_ERRORS as error:
         logger.warning("agent.tool_failed", exc_info=(type(error), error, None))
-        return refusal(
-            RefusalReason.MISSING_EVIDENCE,
-            "A required tool or data source failed, so the question cannot be answered.",
-            explicit,
-        )
+        return refusal(RefusalReason.MISSING_EVIDENCE, TOOL_FAILURE_MESSAGE, explicit)
     response: AnswerResponse = state["response"]
     return response

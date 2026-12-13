@@ -6,8 +6,9 @@ fictional Harborline Bank with cited, date-aware answers. Learning project; not 
 **Status:** a first question-answering slice. The `ask` command answers case and deadline
 questions offline from the case database, deadline calculator and regulation snapshot.
 Regulation and document questions need paid model calls; only **one live smoke test of each has
-been run**, and document answers are limited to `CPS-SOP-211` versions 1 and 2. Change releases,
-full-corpus indexing and evaluation are not implemented. OCR of the 7 scanned PDFs runs in a
+been run**, and document answers are limited to `CPS-SOP-211` versions 1 and 2. Full-corpus
+indexing and answering from a change release are not implemented, and evaluation is limited to
+development runs. OCR of the 7 scanned PDFs runs in a
 pinned Docker image and is a **restricted capability**: its accuracy targets failed, so OCR text
 only helps locate evidence and is never quoted or trusted on its own (decision D57). Progress,
 decisions and open issues: [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md).
@@ -138,6 +139,35 @@ says how many were left out.
 A document answer is the model's choice of passages, copied word for word by code. Code rejects
 a passage about a different duty from the one asked (and, for "how long" questions, one stating
 no period), but that check cannot prove that a passage answers the question: read the quote.
+
+## Evaluate
+
+```powershell
+uv run --locked python -m scripts.run_evaluation --checkpoint dev                       # all types
+uv run --locked python -m scripts.run_evaluation --checkpoint dev --qtype database --qtype fact --limit 5
+```
+
+`dev` runs the development questions only. `--qtype` repeats and `--limit` is per type. Without
+`--allow-paid` nothing is sent to a model: a question that needs one is recorded as **not run**,
+never as a refusal, and the exit code is 1 (0 when every selected question ran, 2 when the run
+was refused). A paid run also needs a run budget that covers the printed estimate
+(`--dry-run` shows it); **no paid evaluation has been run**.
+
+`baseline`, `release_1`, `release_2` and `release_3` run all 117 questions, take no filter and
+**are refused today**: they need the full corpus indexed, and the release ones also need question
+answering to read a release state.
+
+Each run writes a new folder under `artifacts/evaluation/<checkpoint>/` (Git-ignored): the
+manifest (commit, code and configuration hashes, corpus and release state), records,
+`predictions.jsonl`, scores, metrics by question type with latency and token usage, and
+`review.csv`. Code can check refusals, dates, citation versions, verbatim quotes, references and
+tool use. It cannot tell whether an answer is right or a quote supports it, so answered questions
+stay `unverified` until you write `correct` or `incorrect` in `review.csv` and re-score:
+
+```powershell
+uv run --locked python -m scripts.run_evaluation --checkpoint dev --rescore <run folder>
+uv run --locked python -m scripts.run_evaluation --checkpoint dev --compare <earlier run folder>
+```
 
 ## Source inventory (read-only)
 
