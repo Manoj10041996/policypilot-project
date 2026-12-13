@@ -61,6 +61,13 @@ flowchart LR
 
 - The model only returns ids of offered passages. Code copies the quotes, so a quote cannot be
   invented; a passage that looks like an instruction is withheld from the model.
+- When passages state different periods for one duty: a rule for another product is set aside;
+  different products, or an exception beside a general rule, are both shown; a recorded
+  supersession picks a winner; anything else is refused with both quotes. No document type
+  outranks another and a newer document wins nothing by being newer.
+- A yes or no is given only as far as the dates prove it: a business-day step done within as many
+  calendar days is on time under any calendar; otherwise the bank-calendar result is reported as
+  not conclusive.
 - Deadlines are computed by code from case facts or facts stated in the question, with periods
   read from the verified regulation text in force on the date. Business days follow the bank's
   procedure calendar (Federal Reserve holidays); because that is not verified as the institution's
@@ -93,9 +100,11 @@ deployment would need authenticated users, per-role access to case data, TLS and
 
 ## Known gaps
 
-- Full-corpus indexing has not been run; document answers currently come from the two-version
-  `CPS-SOP-211` sample.
-- Graph retrieval and the conflict resolver in `app/retrieval/` are not used by the agent, which
-  has a simpler conflict check. No authority-rule table.
+- Only a pilot of the corpus is indexed (24 of 329 versions, mostly committee minutes); by
+  default document answers come from the two-version `CPS-SOP-211` sample.
+- A document question takes 6 to 13 seconds to retrieve, because the index is reopened each time.
+- Graph retrieval in `app/retrieval/` is not used by the agent.
+- No approved ranking of document types; wording inside a document that claims to override
+  another is not yet read, and the baseline records no cross-document supersession.
 - Counting or summing across cases is not supported.
 - The planner is rules based; unusual phrasing can take the document route.

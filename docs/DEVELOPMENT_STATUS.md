@@ -1461,9 +1461,9 @@ approve a paid 25-version pilot (about $2 at the sample's rate; its selection is
 minutes and 5 procedures); then the full run (about $25 plus unmeasured entity summaries; worst
 case $146, stopped by the cap); then retrieval reading the new workspace.
 
-### Backend completion (branch `feat/backend-completion`, not committed; 2026-12-13)
+### Backend completion (branch `feat/backend-completion`, pushed, not merged; 2026-12-13)
 
-Approved completion scope; all offline, no paid call and no live indexing.
+Approved completion scope. Built offline; then one approved paid pilot (below).
 
 | Change | What | Verified by |
 |:--|:--|:--|
@@ -1480,10 +1480,35 @@ Approved completion scope; all offline, no paid call and no live indexing.
 Real release increments against the 329 baseline versions: 28, 11 and 6 chunks to add, none to
 remove. Development run `dev`, deadline and database types: 11 ran, 0 judged (free text).
 
-**Not done:** paid pilot and full indexing; any answer-quality evaluation; official checkpoints;
-`predictions.jsonl`, `EVAL_REPORT.md`; connecting the graph retrieval and conflict resolver;
-aggregate case counts. **Limits:** no authentication; a torn ledger line stops paid requests; the
-LLM cache of a deleted version may survive a crash between its deletion and the cache purge.
+Also: deadline yes/no answers are given only as far as the dates prove them (a business-day step
+done within as many calendar days is on time under any calendar); `app/retrieval/conflicts.py` is
+connected through `app/generation/precedence.py` (applicability, scope, recorded supersession; no
+document-type ranking; in-text override wording is not read); every model request has a total
+deadline and retries back off.
+
+**CI (Linux):** `f7c8945`, run 49132319444: success, 2,963 passed, 115 skipped, 23 deselected. The
+skipped tests need the reference corpus and are verified only by a local run. An earlier run
+(`669dd92`) failed: the new submission validator was missing from the list of evaluation entry
+points.
+
+**Paid pilot, `corpusv1` (approved, $3 cap):** 24 of 25 versions indexed (222 chunks); the 25th
+(`CPS-SOP-205@v1`) stopped at the cap during entity summaries. Ledger **$2.98386433**, of which
+$0.132075 is held for six requests with no response. 471 chat calls (652,265 input, 428,526 output
+tokens, $2.794895; latency median 8.3 s, p95 25.4 s), 768 embedding calls ($0.056828). Wall time
+31 minutes. A first attempt stalled because the laptop entered Modern Standby (Kernel-Power 506 at
+the last request, 507 eight minutes later); the run was resumed with the system kept awake.
+**Consistency:** manifest = processed status; 222/222 chunks verbatim in canonical text and present
+in Pinecone with the right version; Pinecone entities = Neo4j nodes (1,960); one relationship
+vector (3,436) has no graph edge (3,435) and 14 chunk records of the unfinished version remain.
+Sample files, catalog and sample namespaces unchanged. **Retrieval** (production path, stored
+vector as query, no model call): the unfinished version was never returned, a date before the
+documents returned nothing; 6 to 13 s per question, because the index is opened for each one.
+
+**Not done:** full-corpus and release indexing; any answer-quality evaluation; official
+checkpoints; `predictions.jsonl`, `EVAL_REPORT.md`; graph retrieval; aggregate case counts.
+**Limits:** no authentication; a torn ledger line stops paid requests; the LLM cache of a deleted
+version may survive a crash between its deletion and the cache purge; a single failed request
+stops an indexing run when `--max-retries 0`.
 
 ## 4. Decisions
 

@@ -305,7 +305,7 @@ Indexing named versions (`--keys ... --execute`) is the Task 19 path; it now jou
 version, isolates document-specific failures and never retries a failed version without
 `--retry-failed`.
 
-### Full-corpus indexing (paid and live; never run)
+### Full-corpus indexing (paid and live; only a 25-version pilot has run)
 
 Writes approved versions into a new workspace in Pinecone, Neo4j and JSON storage. It needs the
 readiness report, the Neo4j container, the Pinecone index, `OPENAI_API_KEY`, `PINECONE_API_KEY`,
@@ -325,7 +325,7 @@ uv run --locked python -m scripts.ingest @options --execute --max-versions 25 --
 For the full run, raise the budget if needed, dry-run again without `--max-versions` and approve
 the new hash. The same workspace continues: indexed versions are skipped. Run the same command
 again after a budget stop or an interruption; versions that failed for another reason need
-`--retry-failed`. A changed budget or configuration needs a new dry run and approval.
+`--retry-failed`. Keep the computer awake: a laptop entering standby stalls the run. A changed budget or configuration needs a new dry run and approval.
 
 - **Spending:** every request is reserved in `artifacts/ingest/<workspace>/usage.jsonl` before it
   is sent, assuming one token per byte of input and the whole output allowance, so the cap holds
