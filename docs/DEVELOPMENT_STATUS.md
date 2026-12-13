@@ -1,7 +1,7 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-13 (full-corpus indexing wiring: implemented offline on
-`feat/full-corpus-indexing`, **not committed, never run live**; see below. Previous: 2026-12-13, corpus lifecycle eligibility: **completed**; commit `9e10552`, merged
+Last verified: 2026-12-13 (full-corpus indexing wiring: **completed offline, never run live**;
+commit `03b01db`, merged into `main` as `332e8bd`, pushed, CI run 49113462882 success; see below. Previous: 2026-12-13, corpus lifecycle eligibility: **completed**; commit `9e10552`, merged
 into `main` as `5683fa7`, pushed, CI run 49103145273 success; see Corpus lifecycle below. Previous: 2026-12-13, Task 11 — normalization and fingerprinting: **completed**; commit
 `c0b04dc`, merged into `main` as `325683d`, pushed, CI run 49093748009 success; see Task 11 below.
 Previous: 2026-12-13, Phase 8 slice 1 — evaluation **infrastructure** complete, offline:
@@ -1410,7 +1410,7 @@ $1.00 cap; retrieval and `scripts.ask` using these facts beyond the `CPS-SOP-211
 release state and indexing release content. Separately open: calculator routing for deadline
 questions without a case number; rule-level effective dates (item 43).
 
-### Full-corpus indexing wiring (branch `feat/full-corpus-indexing`, offline)
+### Full-corpus indexing wiring (completed offline; commit `03b01db` on `feat/full-corpus-indexing`, `--no-ff` merge `332e8bd`; pushed, CI run 49113462882 success)
 
 `--all --execute` now indexes an approved plan into its own workspace. No paid call, live store or
 ingestion has been made. Decisions D186–D189.
@@ -1448,6 +1448,18 @@ Pinecone charges are untested. A hard kill can lose cached extractions not yet f
 then paid again (item 47).
 The "workspace already holds data" refusal checks the local LightRAG folder only, not Pinecone or
 Neo4j. A ledger line torn by a crash makes the next run stop rather than guess the total.
+
+**After merge:** on `main` (tree identical to the branch), format, lint and strict types pass and
+175 budget, resume, execution and ingest tests pass; the full suite was not repeated. The sample
+index and ledger are unchanged (the sample ledger totals the same under the new code). CI run
+[49113462882](https://github.com/Manoj10041996/policypilot-project/actions/runs/49113462882) on
+`332e8bd` (Ubuntu): **success**, first attempt, 2,841 passed, 115 skipped, 23 deselected; format,
+lint, types pass. CI verifies the wiring with fake models and stores only.
+
+**Next, each needing approval:** set the run budget (currently 1.00), re-run the dry run and
+approve a paid 25-version pilot (about $2 at the sample's rate; its selection is 20 committee
+minutes and 5 procedures); then the full run (about $25 plus unmeasured entity summaries; worst
+case $146, stopped by the cap); then retrieval reading the new workspace.
 
 ## 4. Decisions
 
@@ -2353,10 +2365,10 @@ paid call.
 | `.claude/settings.json`, `.claude/hooks/check_command.py`, `.claude/rules/frontend.md` (`ingestion.md` supplied 2026-12-07; `evaluation.md` committed with `27e16dd`) | When supplied by the user |
 | Private Pinecone delete-LSN diagnostic (`tests/integration/test_pinecone_delete_lsn_diagnostic.py`): deferred and unapproved; its gate `POLICYPILOT_PINECONE_DELETE_LSN_DIAGNOSTIC` must be renamed (the strict settings loader rejects unknown `POLICYPILOT_*` names) before it can run | Only if the delete-LSN design question is reopened |
 | `RETIRED_BY`/`CHANGES_RULE` lineage edges, and `supersedes` edges for released versions, in Neo4j (the release events now exist) | Releases — needs a plan and approval |
-| **Task 20 follow-ups:** full-corpus `--all --execute` wiring (production workspace, its own ledger, `--approve-plan` check against a fresh dry run), after Task 11 and a separate budget approval above the $1.00 cap; the decision whether the 111 provisional versions (524 chunks) are indexed; a Linux-container run of the Task 20 tests | Indexing — needs a plan and approval |
+| **Task 20 follow-ups:** full-corpus wiring is **done** (D186–D189) but never run live: paid pilot, then full run with a separate budget; a Linux-container run of the Task 20 tests | Paid runs need approval |
 | **Task 21 follow-ups:** wiring retrieval to real lifecycle facts (baseline derivation, then releases); claim and override extraction from candidate chunks (agent task); a rule table for rule-level effective dates (item 43); a live retrieval check against the Task 19 sample workspace (two query embeddings, needs approval); a validated extraction step that produces trusted claims and overrides (D139); temporal retrieval evaluation probes for graph paths supported only by ineligible versions (item 60) | Retrieval/agent — needs a plan and approval |
 | Bulk real-corpus indexing into LightRAG with the production stores (Neo4j graph, Pinecone vectors); the future ingestion implementation must use `ainsert_custom_chunks` for document-version identities (D111) and keep `delete_llm_cache=False` unless no surviving version shares the deleted version's exact text (D112) | Indexing — needs a plan and approval; depends on Task 11. A two-version sample exists (Task 19); a changed generation configuration needs a fresh workspace (D122) |
-| **Phase 8 remaining:** full-corpus indexing wiring and budget; calculator routing for deadline questions without a case number; release-aware retrieval and an index of release content; then paid evaluation of `baseline` and `release_1..3`, failure analysis, the `/ask` endpoint, the backend Dockerfile and `submission/` | Each needs a plan and approval; paid runs need a budget |
+| **Phase 8 remaining:** a paid full-corpus indexing run and retrieval over it; calculator routing for deadline questions without a case number; release-aware retrieval and an index of release content; then paid evaluation of `baseline` and `release_1..3`, failure analysis, the `/ask` endpoint, the backend Dockerfile and `submission/` | Each needs a plan and approval; paid runs need a budget |
 | **Phase 6 follow-ups:** focused evaluations (the runner exists, Phase 8; paid runs not done); aggregate queries; bank targets beside legal limits; the `CLAUDE.md` section 9 starter-state text | Agent, on approval |
 | **Phase 5 follow-ups:** typed aggregate queries for database questions; **pending:** the live eCFR smoke test and the section 10 focused evaluations; verification of an operating calendar; the `CLAUDE.md` section 9 starter-state text, which still says no tools exist | Agent, or on approval |
 | **Baseline lifecycle pilot follow-ups:** the other two-version families, then families with three or more; further "Supersedes" formats (58 versions have such a row, in several styles); cross-document replacement such as `DOP-211`; persisting eligibility and wiring it into retrieval | Parsing/catalog — needs a plan and approval |
