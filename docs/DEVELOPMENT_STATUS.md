@@ -1,7 +1,8 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-13 (Phase 8 slice 1 — evaluation **infrastructure** complete, offline;
-the AI evaluation itself has **not** been run and no answer accuracy is known; see Phase 8 below. Previous: 2026-12-12, Phase 7 — change releases, offline: merged into `main` as `076d547`,
+Last verified: 2026-12-13 (Phase 8 slice 1 — evaluation **infrastructure** complete, offline:
+commit `2aa3cf9`, merged into `main` as `4d71115`, pushed, CI run 49078945703 success; the AI
+evaluation itself has **not** been run and no answer accuracy is known; see Phase 8 below. Previous: 2026-12-12, Phase 7 — change releases, offline: merged into `main` as `076d547`,
 pushed; CI run 49072743788 success; `scripts.ask` does not read release states yet; see Phase 7
 below. Previous: Phase 6 — agent and answers, first slice: merged into `main`; one live
 smoke test of each model route passed from `2a4e95d`; see Phase 6 below. Previous: baseline lifecycle pilot, **CPS-SOP-211 v1/v2 only**: commit
@@ -1198,7 +1199,7 @@ no paid or live call, and three defaults (D166, D167, D168). Decisions D164–D1
    reading a release state; `submission/changes_applied.md`; the CLAUDE.md section 9 starter-state
    text.
 
-### Phase 8, slice 1 — evaluation scoring and runner (branch `feat/evaluation-scoring`)
+### Phase 8, slice 1 — evaluation scoring and runner (commit `2aa3cf9` on `feat/evaluation-scoring`, `--no-ff` merge `4d71115`; pushed, CI run 49078945703 success)
 
 | Item | State |
 |:--|:--|
@@ -2117,6 +2118,21 @@ supersession or revive a deleted version.
 The CI skips include every test that needs the reference corpus, so the three-release replay on real
 data is verified locally only.
 
+### Phase 8, slice 1 — post-merge verification, push and CI (2026-12-13)
+
+| Check | Result |
+|:--|:--|
+| Pre-commit review | no local credential value or key pattern, and no public question, answer, quote or question ID, in the added lines; no artifact, env or data file staged; reference clone clean at `799585d` |
+| Merge `4d71115` (parents `b12068e`, `2aa3cf9`) | tree identical to the branch tip |
+| On `main`: format, lint, strict types | pass |
+| On `main`: evaluation, regression, boundary, agent, ask and generation tests | 643 passed, 1 skipped; the full suite was not repeated (identical tree) |
+| Push | normal push `b12068e..4d71115` |
+| CI run [49078945703](https://github.com/Manoj10041996/policypilot-project/actions/runs/49078945703) on `4d71115` (Ubuntu) | **success**, first attempt: 2670 passed, 101 skipped, 23 deselected; format, lint, types pass |
+| pages-build-deployment run 49078944565 | success |
+
+This verifies the evaluation code, not the system's answers. CI has no reference corpus and makes no
+paid call.
+
 ## 6. Pending work
 
 | Item | When |
@@ -2136,7 +2152,8 @@ data is verified locally only.
 | **Task 20 follow-ups:** full-corpus `--all --execute` wiring (production workspace, its own ledger, `--approve-plan` check against a fresh dry run), after Task 11 and a separate budget approval above the $1.00 cap; the decision whether the 111 provisional versions (524 chunks) are indexed; a Linux-container run of the Task 20 tests | Indexing — needs a plan and approval |
 | **Task 21 follow-ups:** wiring retrieval to real lifecycle facts (baseline derivation, then releases); claim and override extraction from candidate chunks (agent task); a rule table for rule-level effective dates (item 43); a live retrieval check against the Task 19 sample workspace (two query embeddings, needs approval); a validated extraction step that produces trusted claims and overrides (D139); temporal retrieval evaluation probes for graph paths supported only by ineligible versions (item 60) | Retrieval/agent — needs a plan and approval |
 | Bulk real-corpus indexing into LightRAG with the production stores (Neo4j graph, Pinecone vectors); the future ingestion implementation must use `ainsert_custom_chunks` for document-version identities (D111) and keep `delete_llm_cache=False` unless no surviving version shares the deleted version's exact text (D112) | Indexing — needs a plan and approval; depends on Task 11. A two-version sample exists (Task 19); a changed generation configuration needs a fresh workspace (D122) |
-| **Phase 6 follow-ups:** focused evaluations once the runner exists; aggregate queries; bank targets beside legal limits; the `CLAUDE.md` section 9 starter-state text | Agent, on approval |
+| **Phase 8 remaining:** Task 11; lifecycle facts for the whole corpus; full-corpus indexing wiring and budget; calculator routing for deadline questions without a case number; release-aware retrieval and an index of release content; then paid evaluation of `baseline` and `release_1..3`, failure analysis, the `/ask` endpoint, the backend Dockerfile and `submission/` | Each needs a plan and approval; paid runs need a budget |
+| **Phase 6 follow-ups:** focused evaluations (the runner exists, Phase 8; paid runs not done); aggregate queries; bank targets beside legal limits; the `CLAUDE.md` section 9 starter-state text | Agent, on approval |
 | **Phase 5 follow-ups:** typed aggregate queries for database questions; **pending:** the live eCFR smoke test and the section 10 focused evaluations; verification of an operating calendar; the `CLAUDE.md` section 9 starter-state text, which still says no tools exist | Agent, or on approval |
 | **Baseline lifecycle pilot follow-ups:** the other two-version families, then families with three or more; further "Supersedes" formats (58 versions have such a row, in several styles); cross-document replacement such as `DOP-211`; persisting eligibility and wiring it into retrieval | Parsing/catalog — needs a plan and approval |
 
@@ -2434,7 +2451,7 @@ data is verified locally only.
 |:--|:--|:--|
 | Remaining test suites | `tests/integration`, `regression`, `end_to_end` | Foundation onward |
 | Claude Code settings, rules, hook | `.claude/` | Deferred; user-supplied |
-| Evaluation skeleton | `app/evaluation/`, `scripts/run_evaluation.py` | Foundation |
+| Answer evaluation runs (runner and scorer implemented, Phase 8 slice 1; no paid or official run yet) | `app/evaluation/`, `scripts/run_evaluation.py` | Evaluation |
 | Normalization/fingerprinting (required before retrieval indexing; the version catalog exists, D62–D70) | `app/ingestion/` | Parsing/catalog |
 | Baseline lifecycle derivation (pilot only: CPS-SOP-211 v1/v2, D151–D154) and persisted eligibility (pure eligibility rules exist, D71–D80) | `app/lifecycle/`, `app/storage/` | Parsing/catalog |
 | Pinecone LightRAG adapter (implemented; verified offline and by seven live smoke tests, Task 17; merged and pushed, CI success); native Neo4j graph storage for LightRAG, with a database guard and workspace isolation (implemented and verified offline and against the live container, Task 18; merged and pushed, CI success) | `app/storage/` | Storage compatibility |
