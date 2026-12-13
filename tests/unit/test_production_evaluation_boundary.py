@@ -17,7 +17,9 @@ IMPORT_PATTERN = re.compile(
 )
 # Evaluation's own CLI entry points (CLAUDE.md §9): legitimately import app.evaluation; they are
 # not production code (API, agent, retrieval, generation, ingestion) and are not scanned here.
-EVALUATION_ENTRY_POINTS = frozenset({"run_embedding_eval.py", "run_evaluation.py"})
+EVALUATION_ENTRY_POINTS = frozenset(
+    {"run_embedding_eval.py", "run_evaluation.py", "verify_submission.py"}
+)
 
 
 def _production_sources() -> dict[Path, str]:
