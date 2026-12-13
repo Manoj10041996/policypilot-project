@@ -22,6 +22,10 @@ from typing import Any, Final
 
 from app.knowledge_graph.models import GraphLink, Relation, TargetKind
 
+_STRUCTURE_LABELS: Final = frozenset(
+    {"PPDocument", "PPVersion", "PPSection", "PPOwner", "PPSystem"}
+)
+
 _NODE_LABEL: Final = {
     TargetKind.VERSION: "PPVersion",
     TargetKind.DOCUMENT: "PPDocument",
@@ -115,3 +119,46 @@ def drop_workspace(driver: Any, database: str, workspace: str) -> int:
         if record is None:
             return 0
         return int(record["removed_nodes"])
+
+
+def write_edges(driver: Any, database: str, workspace: str, edges: Sequence[Any]) -> None:
+    """Idempotently write code-built structure edges (``app.knowledge_graph.build``).
+
+    Labels and relation names come from closed, server-side values; every other value is a
+    query parameter.
+    """
+    with driver.session(database=database) as session:
+        for edge in edges:
+            if edge.source_label not in _STRUCTURE_LABELS or edge.target_label not in (
+                _STRUCTURE_LABELS
+            ):
+                raise ValueError("unknown node label")
+            session.run(
+                f"MERGE (source:{edge.source_label} {{key: $source_key, workspace: $workspace}}) "
+                f"MERGE (target:{edge.target_label} {{key: $target_key, workspace: $workspace}}) "
+                f"MERGE (source)-[edge:{edge.relation}]->(target) "
+                "SET edge.workspace = $workspace, edge.basis = $basis",
+                source_key=edge.source_key,
+                target_key=edge.target_key,
+                workspace=workspace,
+                basis=edge.basis,
+            )
+
+
+def linked_versions(
+    driver: Any, database: str, workspace: str, documents: Sequence[str], *, limit: int
+) -> tuple[str, ...]:
+    """Versions within two hops of the named documents: their own versions, versions that name
+    them, and what those replace or supersede. Nearest first. Candidates only: eligibility on the
+    date is decided by the caller."""
+    if not documents:
+        return ()
+    query = (
+        "MATCH (seed:PPDocument {workspace: $workspace}) WHERE seed.key IN $documents "
+        "MATCH path = (seed)-[:HAS_VERSION|REFERENCES|SUPERSEDES|REPLACES*1..2]-"
+        "(v:PPVersion {workspace: $workspace}) "
+        "RETURN v.key AS key, min(length(path)) AS hops ORDER BY hops, key LIMIT $limit"
+    )
+    with driver.session(database=database) as session:
+        rows = session.run(query, documents=list(documents), workspace=workspace, limit=limit)
+        return tuple(str(row["key"]) for row in rows)

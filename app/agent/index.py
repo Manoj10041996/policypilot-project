@@ -21,6 +21,7 @@ SAMPLE_MANIFEST: Final = Path("artifacts/task19/manifest_v2.json")
 # Written by ``scripts.ingest --all --execute``; a test keeps the two in step.
 CORPUS_STATE_DIR: Final = Path("artifacts/ingest")
 CORPUS_MARKER: Final = "workspace.json"
+PAID_EMBEDDING_MODEL: Final = "text-embedding-3-large"  # what older indexes were built with
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,8 @@ class IndexSelection:
     keys: tuple[str, ...]
     scope: str  # said when nothing eligible covers a question
     manifest: Path
+    embedding_model: str = PAID_EMBEDDING_MODEL
+    pinecone_index: str | None = None  # None: the configured one
 
 
 def select_index(settings: Settings) -> IndexSelection:
@@ -75,6 +78,12 @@ def _corpus(settings: Settings, workspace: str) -> IndexSelection:
             f"workspace {workspace!r} holds no finished full-corpus index; run "
             "`python -m scripts.ingest --all` for it or unset POLICYPILOT_DOCUMENT_INDEX"
         )
+    built = json.loads((state / CORPUS_MARKER).read_text(encoding="utf-8"))
     return IndexSelection(
-        workspace, tuple(keys), f"the {len(keys)} indexed document versions", manifest
+        workspace,
+        tuple(keys),
+        f"the {len(keys)} indexed document versions",
+        manifest,
+        embedding_model=built.get("embedding_model", PAID_EMBEDDING_MODEL),
+        pinecone_index=built.get("pinecone_index"),
     )

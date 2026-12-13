@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from app.agent.index import IndexSelection
 from app.agent.services import ModelAccessError, SettingsServices
 from app.core.config import BudgetNotConfiguredError, load_settings
 from app.generation.rule_quotes import LONGER_PERIOD_WORDING, NEW_ACCOUNT_WORDING, RULE_WORDING
@@ -87,7 +88,8 @@ def test_no_paid_or_live_object_is_built_without_permission(
     services = SettingsServices(load_settings(None))
     with pytest.raises(ModelAccessError):
         services.selector()
-    monkeypatch.setattr(services, "_index", lambda: (None, [], None))
+    paid_sample = IndexSelection("task19samplev2", (), "the sample", Path("manifest.json"))
+    monkeypatch.setattr(services, "_index", lambda: (None, [], paid_sample))
     with pytest.raises(ModelAccessError):
         run_async(services.document_evidence("question", date(2024, 1, 1)))
 

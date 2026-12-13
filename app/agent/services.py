@@ -5,6 +5,7 @@ and a document question also needs a paid query embedding and the live sample in
 refused unless the caller allowed paid calls, whatever keys and budget the settings hold.
 """
 
+import asyncio
 import re
 from dataclasses import replace
 from datetime import date
@@ -12,16 +13,22 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final, Protocol
 
+from neo4j import GraphDatabase
+
 from app.agent.documents import DocumentEvidence, retrieve_documents
 from app.agent.index import IndexSelection, select_index
 from app.core.config import ConfigurationError, Settings
 from app.ingestion.models import ParsedDocument
+from app.knowledge_graph.lineage import extract_lineage
+from app.knowledge_graph.lineage_store import linked_versions
+from app.knowledge_graph.models import TargetKind
 from app.lifecycle.apply import STATE_FILE, state_dir
 from app.lifecycle.baseline import derive_baseline_facts, read_baseline_inventory
 from app.lifecycle.facts import Checkpoint, LifecycleFact
 from app.lifecycle.release_facts import state_checkpoint, state_facts
 from app.prompts.select_spans import PROMPT_VERSION
 from app.retrieval.lightrag_app import build_sample_lightrag
+from app.retrieval.local_models import STELLA_MODEL, StellaEmbedder, stella_embedding_func
 from app.retrieval.openai_models import (
     CHAT_PRICES,
     EMBEDDING_PRICES,
@@ -34,6 +41,7 @@ from app.retrieval.openai_models import (
     make_chat_func,
     make_embedding_func,
 )
+from app.retrieval.pp_graph import LINKED_VERSIONS, graph_records, named_documents
 from app.storage.catalog import VersionCatalog
 from app.storage.lightrag_stores import (
     GraphStorageError,
@@ -52,6 +60,8 @@ SAMPLE_EMBEDDING_MODEL: Final = "text-embedding-3-large"
 SAMPLE_EMBEDDING_DIM: Final = 1024
 USAGE_LOG: Final = Path("artifacts/ask/usage.jsonl")
 MAX_SELECTION_TOKENS: Final = 500
+GRAPH_SEED_HITS: Final = 3  # documents of the nearest chunks also seed the graph
+GRAPH_CHUNKS: Final = 12  # linked chunks considered before the date filter
 
 
 class ModelAccessError(ConfigurationError):
@@ -91,15 +101,37 @@ class _Documents:
         self,
         documents: dict[str, ParsedDocument],
         supersedes: frozenset[tuple[str, str]] = frozenset(),
+        authority: dict[str, str] | None = None,
+        known_documents: frozenset[str] = frozenset(),
     ) -> None:
         self._documents = documents
         self.supersedes = supersedes
+        self.authority = authority or {}
+        self.known_documents = known_documents  # every document the catalog knows
 
     def holds(self, key: str) -> bool:
         return key in self._documents
 
     def document(self, key: str) -> ParsedDocument:
         return self._documents[key]
+
+
+def _stated_supersessions(
+    texts: dict[str, ParsedDocument], versions: frozenset[str], documents: frozenset[str]
+) -> set[tuple[str, str]]:
+    """``(superseding, superseded)`` pairs from each version's own "Replaces"/"Supersedes" row,
+    checked against the catalog. A link to a whole document covers each of its indexed versions.
+    """
+    pairs: set[tuple[str, str]] = set()
+    for key, document in texts.items():
+        for link in extract_lineage(key, document, versions, documents).links:
+            targets = (
+                [link.target_key]
+                if link.target_kind is TargetKind.VERSION
+                else [k for k in texts if k.partition("@")[0] == link.target_key]
+            )
+            pairs.update((key, target) for target in targets)
+    return pairs
 
 
 class _OpenAiSelector:
@@ -160,6 +192,7 @@ class SettingsServices:
         self._selector: SpanSelector | None = None
         self._facts: list[LifecycleFact] | None = None  # derived once: it reads the whole corpus
         self._documents: tuple[IndexSelection, _Documents] | None = None
+        self._embedder: StellaEmbedder | None = None
 
     # --- local tools --------------------------------------------------------------------------
 
@@ -252,33 +285,85 @@ class SettingsServices:
             if self._documents is None or self._documents[0] != selection:
                 texts = {}
                 links: set[tuple[str, str]] = set()
+                tiers: dict[str, str] = {}
                 for key in selection.keys:
                     version = catalog.version(key)
                     if version is not None and version.text_id is not None:
                         texts[key] = catalog.text_document(version.text_id)
                         links.update((x.from_key, x.to_key) for x in catalog.lineage(key))
-                self._documents = (selection, _Documents(texts, frozenset(links)))
+                        tiers[key] = version.record.classification.authority_tier.value
+                every = catalog.versions()
+                known = frozenset(v.record.doc_id for v in every)
+                links |= _stated_supersessions(
+                    texts, frozenset(v.key for v in every if v.text_id is not None), known
+                )
+                self._documents = (
+                    selection,
+                    _Documents(texts, frozenset(links), tiers, known),
+                )
         return self._documents[1], self._facts, selection
+
+    async def _graph_evidence(
+        self,
+        rag: Any,
+        source: _Documents,
+        selection: IndexSelection,
+        question: str,
+        vector: list[float],
+    ) -> list[dict[str, Any]]:
+        """Chunks the code-built graph points to, from the documents the question names and
+        those of the nearest chunks. A workspace with no built graph yields nothing."""
+        hits = await rag.chunks_vdb.query(question, GRAPH_SEED_HITS, vector)
+        seeds = set(named_documents(question, source.known_documents))
+        seeds |= {str(h.get("full_doc_id", "")).partition("@")[0] for h in hits} - {""}
+
+        def read() -> tuple[str, ...]:
+            password = self.settings.neo4j_password
+            assert password is not None
+            with GraphDatabase.driver(
+                self.settings.neo4j_uri,
+                auth=(self.settings.neo4j_username, password.get_secret_value()),
+            ) as driver:
+                return linked_versions(
+                    driver,
+                    self.settings.neo4j_database,
+                    selection.workspace,
+                    sorted(seeds),
+                    limit=LINKED_VERSIONS,
+                )
+
+        versions = await asyncio.to_thread(read)
+        held = [key for key in versions if source.holds(key)]
+        return await graph_records(rag, held, vector, limit=GRAPH_CHUNKS)
 
     async def document_evidence(self, question: str, as_of: date) -> DocumentEvidence:
         source, facts, selection = self._index()
-        client, budget = self._paid()
+        local = selection.embedding_model == STELLA_MODEL
+        client, budget = (None, None) if local else self._paid()
         settings = self.settings
+        if selection.pinecone_index:  # each embedding model has its own index
+            settings = settings.model_copy(update={"pinecone_index_name": selection.pinecone_index})
         if settings.pinecone_api_key is None or settings.neo4j_password is None:
             raise ConfigurationError("PINECONE_API_KEY and NEO4J_PASSWORD must be set")
-        if settings.embedding_model not in (None, SAMPLE_EMBEDDING_MODEL):
-            raise ConfigurationError(f"the index was built with {SAMPLE_EMBEDDING_MODEL}")
-        embedding_cost(SAMPLE_EMBEDDING_MODEL, 1, prices=EMBEDDING_PRICES)
-        embed = make_embedding_func(
-            client,
-            model=SAMPLE_EMBEDDING_MODEL,
-            dimensions=SAMPLE_EMBEDDING_DIM,
-            budget=budget,
-            max_retries=settings.max_retries,
-            timeout=settings.request_timeout_seconds,
-            usage_log=self._usage_log,
-            strict=True,
-        )
+        if local:
+            if self._embedder is None:
+                self._embedder = StellaEmbedder()  # loaded once per process
+            embed = stella_embedding_func(self._embedder)
+        else:
+            if settings.embedding_model not in (None, SAMPLE_EMBEDDING_MODEL):
+                raise ConfigurationError(f"the index was built with {SAMPLE_EMBEDDING_MODEL}")
+            assert budget is not None
+            embedding_cost(SAMPLE_EMBEDDING_MODEL, 1, prices=EMBEDDING_PRICES)
+            embed = make_embedding_func(
+                client,
+                model=SAMPLE_EMBEDDING_MODEL,
+                dimensions=SAMPLE_EMBEDDING_DIM,
+                budget=budget,
+                max_retries=settings.max_retries,
+                timeout=settings.request_timeout_seconds,
+                usage_log=self._usage_log,
+                strict=True,
+            )
         masked = re.sub(INTERNAL_IDENTIFIER_PATTERN, MASK, question)
 
         async def no_chat(*_: Any, **__: Any) -> str:
@@ -298,17 +383,28 @@ class SettingsServices:
             )
             await initialize_storages(rag, settings)
             try:
-                vector = [float(x) for x in (await embed.func([masked]))[0]]
+                if local:
+                    assert self._embedder is not None
+                    vector = self._embedder.query(masked)  # a query has its own prompt
+                else:
+                    vector = [float(x) for x in (await embed.func([masked]))[0]]
+                linked = await self._graph_evidence(rag, source, selection, masked, vector)
                 found = await retrieve_documents(
                     rag.chunks_vdb,
                     source,
                     facts,
                     masked,
                     as_of,
+                    linked=linked,
                     query_embedding=vector,
                     checkpoint=Checkpoint(settings.release),
                 )
-                return replace(found, scope=selection.scope, supersedes=source.supersedes)
+                return replace(
+                    found,
+                    scope=selection.scope,
+                    supersedes=source.supersedes,
+                    authority=source.authority,
+                )
             finally:
                 await rag.finalize_storages()
         except (ConfigurationError, BudgetError):

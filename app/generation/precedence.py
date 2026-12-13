@@ -1,16 +1,18 @@
 """What to do when accepted passages state different periods for the same duty.
 
-Three things may settle it, in this order, and nothing else does:
+The approved architecture diagram's conflict order, as far as this can establish it:
 
-1. **Applicability.** A rule stated for another product than the one asked about is set aside.
-2. **Scope.** Rules for different products, or a condition's exception beside a general rule,
-   do not contradict each other; they are all shown.
-3. **Recorded supersession.** ``app.retrieval.conflicts`` picks a winner only when the catalog's
-   lineage says one of the two versions supersedes the other.
+1. **Applicability and scope.** A rule stated for another product than the one asked about is set
+   aside; rules for different products, or a condition's exception beside a general rule, do not
+   contradict each other and are all shown.
+2. **Recorded supersession**, when the lineage says one version supersedes the other.
+3. **Authority:** policy > standard > procedure > job aid > wiki/FAQ/email. A document's tier is
+   a provisional classification from its ID prefix; an unclassified or equal tier settles nothing.
 
-No document type outranks another and a newer document wins nothing by being newer: the project
-has no approved ranking. Wording inside a document that claims to override another is not yet
-read as an override. Otherwise the disagreement stands and the answer abstains.
+The diagram's last step, recency, is deliberately not applied (CLAUDE.md section 5: never by
+recency alone), and wording that claims to override another document is not yet read. Whatever
+is left stays a disagreement and the answer abstains. ``app.retrieval.conflicts`` decides the
+winner from the established ranks.
 """
 
 import re
@@ -49,6 +51,15 @@ _CONDITIONS: Final = {
     "foreign": r"\bforeign\b|\binternational\b",
 }
 
+# Higher outranks lower; "unclassified" and unknown tiers have no rank.
+_TIER_RANK: Final = {
+    "policy": 5,
+    "standard": 4,
+    "procedure": 3,
+    "job_aid": 2,
+    "wiki_faq_email": 1,
+}
+
 Pair = tuple[EvidenceSpan, EvidenceSpan]
 
 
@@ -83,6 +94,7 @@ def adjudicate(
     as_of: date,
     checkpoint: Checkpoint,
     supersedes: frozenset[tuple[str, str]],
+    authority: Mapping[str, str],
 ) -> Adjudication:
     asked = _named(_PRODUCTS, question)
 
@@ -119,13 +131,14 @@ def adjudicate(
             )
             continue
 
-        winner = _by_supersession(
+        ranks, why = _ranks((first, second), supersedes, authority)
+        winner = _resolve(
             (first, second),
+            ranks,
             source=source,
             decisions=decisions,
             as_of=as_of,
             checkpoint=checkpoint,
-            supersedes=supersedes,
         )
         if winner is None:
             unresolved.append((first, second))
@@ -133,10 +146,7 @@ def adjudicate(
         loser = second if winner is first else first
         quoted[winner.span_id] = winner
         dropped.add(loser.span_id)
-        notes.append(
-            f"{_label(winner)} supersedes {_label(loser)} in the recorded lineage, so its "
-            "period applies."
-        )
+        notes.append(why.format(winner=_label(winner), loser=_label(loser)))
 
     return Adjudication(
         unresolved=tuple(unresolved),
@@ -145,43 +155,68 @@ def adjudicate(
     )
 
 
-def _by_supersession(
+def _ranks(
+    pair: Pair, supersedes: frozenset[tuple[str, str]], authority: Mapping[str, str]
+) -> tuple[dict[str, tuple[int, str]], str]:
+    """Each passage's rank and its basis, for this pair only, and how to explain a winner."""
+    first, second = (s.version_key or "" for s in pair)
+    over, under = (first, second) in supersedes, (second, first) in supersedes
+    if over != under:  # a link one way; a circular one settles nothing
+        ranks = {
+            pair[0].span_id: (int(over), "recorded supersession lineage"),
+            pair[1].span_id: (int(under), "recorded supersession lineage"),
+        }
+        return ranks, (
+            "{winner} supersedes {loser} in the recorded lineage, so its period applies."
+        )
+    if over:
+        return {}, ""
+    tiers = [authority.get(key, "") for key in (first, second)]
+    if all(tier in _TIER_RANK for tier in tiers):
+        ranks = {
+            span.span_id: (_TIER_RANK[tier], f"authority tier {tier}")
+            for span, tier in zip(pair, tiers, strict=True)
+        }
+        high, low = sorted(tiers, key=_TIER_RANK.__getitem__, reverse=True)
+        names = [
+            tier.replace("_", " ").replace("faq email", "FAQ or email") for tier in (high, low)
+        ]
+        return ranks, (
+            f"{{winner}} outranks {{loser}} ({names[0]} over {names[1]}; each document's type is "
+            "classified by its document ID), so its period applies."
+        )
+    return {}, ""
+
+
+def _resolve(
     pair: Pair,
+    ranks: Mapping[str, tuple[int, str]],
     *,
     source: CanonicalSource,
     decisions: Mapping[str, EligibilityDecision],
     as_of: date,
     checkpoint: Checkpoint,
-    supersedes: frozenset[tuple[str, str]],
 ) -> EvidenceSpan | None:
-    """The winner the resolver supports, with a rank that exists only for this pair and only
-    because one version is recorded as superseding the other."""
+    """The winner ``app.retrieval.conflicts`` supports from the established ranks, if any."""
+    if not ranks or any(span.version_key is None for span in pair):
+        return None
     rule = "+".join(sorted(topics(pair[0].text) & topics(pair[1].text))) or "period"
-    claims = []
-    for span, other in (pair, pair[::-1]):
-        if span.version_key is None or other.version_key is None:
-            return None
-        over = (span.version_key, other.version_key) in supersedes
-        under = (other.version_key, span.version_key) in supersedes
-        if over == under:  # no link, or a circular one
-            authority = Authority(rank=None, basis="no precedence is established")
-        else:
-            authority = Authority(rank=1 if over else 0, basis="recorded supersession lineage")
-        claims.append(
-            RuleClaim(
-                claim_id=span.span_id,
-                rule_key=rule,
-                kind=RuleKind.OTHER,
-                value=", ".join(f"{n} {unit}" for n, unit in sorted(quantities(span.text))),
-                authority=authority,
-                evidence=ClaimEvidence(
-                    version_key=span.version_key,
-                    start=span.start,
-                    end=span.end,
-                    quote=span.text,
-                ),
-            )
+    claims = [
+        RuleClaim(
+            claim_id=span.span_id,
+            rule_key=rule,
+            kind=RuleKind.OTHER,
+            value=", ".join(f"{n} {unit}" for n, unit in sorted(quantities(span.text))),
+            authority=Authority(rank=ranks[span.span_id][0], basis=ranks[span.span_id][1]),
+            evidence=ClaimEvidence(
+                version_key=span.version_key or "",
+                start=span.start,
+                end=span.end,
+                quote=span.text,
+            ),
         )
+        for span in pair
+    ]
     (resolution,) = resolve_conflicts(claims, (), source, decisions, as_of, checkpoint=checkpoint)
     if resolution.status is not ResolutionStatus.RESOLVED:
         return None

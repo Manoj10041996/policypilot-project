@@ -46,9 +46,10 @@ import inspect
 import json
 import os
 import sys
+import urllib.request
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from decimal import Decimal
 from importlib.metadata import version as distribution_version
 from pathlib import Path
@@ -67,8 +68,9 @@ from app.ingestion.catalog_build import (
     normalization_report,
     select_versions,
 )
-from app.ingestion.chunking import ChunkConfig
+from app.ingestion.chunking import ChunkConfig, chunk_blocks
 from app.ingestion.inventory import InventoryInputError
+from app.ingestion.local_plan import extraction_order
 from app.ingestion.sample_indexing import (
     IndexPlan,
     IndexRunResult,
@@ -82,6 +84,17 @@ from app.lifecycle.apply import STATE_FILE, state_dir
 from app.lifecycle.release_facts import served_versions
 from app.lifecycle.release_index import remove_version
 from app.retrieval.lightrag_app import build_sample_lightrag, llm_cache_identity_name
+from app.retrieval.local_models import (
+    EXTRACTION_MAX_TOKENS,
+    EXTRACTION_MODEL,
+    STELLA_MODEL,
+    STELLA_REVISION,
+    StellaEmbedder,
+    local_extraction_func,
+    no_extraction,
+    ollama_url,
+    stella_embedding_func,
+)
 from app.retrieval.openai_models import (
     CHAT_PRICES,
     EMBEDDING_PRICES,
@@ -121,6 +134,9 @@ CORPUS_GATE: Final = "CORPUS_INDEXING_EXECUTE"
 CORPUS_MARKER: Final = "workspace.json"
 RESERVED_WORKSPACES: Final = ("task19", "smoke")  # the two-version sample and live smoke tests
 DEFAULT_WORKSPACE = "task19sample"
+OLLAMA_URL: Final = "http://127.0.0.1:11434"
+LOCAL_TIMEOUT_SECONDS: Final = 200.0  # a whole 3,000-token local reply, and the first model load
+DEFAULT_EXTRACT_CHUNKS: Final = 900  # about eight hours at the measured 32 s a chunk
 DEFAULT_TARGET_CHARS = 1500
 DEFAULT_OVERLAP_CHARS = 150
 # The worst-case output-token allowance per extraction call; a planning assumption, pending the
@@ -168,6 +184,7 @@ def _load_plans(
     reasoning_effort: str | None,
     output_token_param: str,
     fallback_max_output_tokens: int | None = None,
+    search_only: frozenset[str] = frozenset(),
 ) -> list[IndexPlan]:
     plans: list[IndexPlan] = []
     with VersionCatalog.open(catalog_path) as catalog:
@@ -187,7 +204,7 @@ def _load_plans(
                     chunk_config,
                     embedding_model=embedding_model,
                     embedding_dim=embedding_dim,
-                    chat_model=chat_model,
+                    chat_model="none" if key in search_only else chat_model,
                     max_output_tokens=max_output_tokens,
                     reasoning_effort=reasoning_effort,
                     output_token_param=output_token_param,
@@ -537,6 +554,39 @@ def _build_real_client(settings: Settings, *, max_retries: int = 0) -> Any:
     return AsyncOpenAI(api_key=settings.openai_api_key.get_secret_value(), max_retries=max_retries)
 
 
+@dataclass(frozen=True)
+class LocalRun:
+    """A run with local models only: Stella embeddings, and Ollama extraction for some keys."""
+
+    extraction: str  # "none" | "local"
+    extract: frozenset[str]
+    digest: str | None  # the Ollama model's, when anything is extracted
+
+
+def _stella_embedder() -> StellaEmbedder:
+    return StellaEmbedder()
+
+
+def _ollama_digest() -> str:
+    """The installed extraction model's digest; the plan is bound to it."""
+    try:
+        with urllib.request.urlopen(f"{OLLAMA_URL}/api/tags", timeout=10) as response:  # noqa: S310
+            models = json.load(response)["models"]
+        return next(str(m["digest"]) for m in models if m["name"].split(":")[0] == EXTRACTION_MODEL)
+    except (OSError, ValueError, KeyError, StopIteration):
+        raise ConfigurationError(
+            f"Ollama with the model {EXTRACTION_MODEL!r} is needed: `ollama create "
+            f"{EXTRACTION_MODEL} -f docker/ollama/Modelfile`"
+        ) from None
+
+
+def _local_extract_func(timeout: float) -> Any:
+    from openai import AsyncOpenAI
+
+    client = AsyncOpenAI(base_url=ollama_url(OLLAMA_URL), api_key="ollama", max_retries=0)
+    return local_extraction_func(client, timeout=timeout)
+
+
 def _build_sample_rag(
     *,
     workspace: str,
@@ -544,6 +594,7 @@ def _build_sample_rag(
     embedding_func: Any,
     llm_model_func: Any,
     llm_model_name: str,
+    **engine: Any,
 ) -> Any:
     """Thin, patchable wrapper around ``build_sample_lightrag`` (Task 17/18 production stores).
 
@@ -560,6 +611,7 @@ def _build_sample_rag(
         embedding_func=embedding_func,
         llm_model_func=llm_model_func,
         llm_model_name=llm_model_name,
+        **engine,
     )
 
 
@@ -662,6 +714,7 @@ def _run_execute(
     corpus_state: Path | None = None,
     plan_hash: str | None = None,
     remove: Sequence[str] = (),
+    local: LocalRun | None = None,
 ) -> tuple[dict[str, Any], IndexRunResult]:
     """With ``corpus_state`` this is a full-corpus run: the strict budget, automatic resume of
     interrupted versions, per-version usage and the workspace marker."""
@@ -678,7 +731,7 @@ def _run_execute(
     prepare_neo4j_environment(settings)
     verify_graph_database(settings)
 
-    client = _build_real_client(settings)
+    client = None if local else _build_real_client(settings)
     budget = RunBudget(cap=cap, spent=load_total_spent(usage_log))
 
     current: list[str] = []  # the version being indexed, for usage attribution
@@ -688,12 +741,52 @@ def _run_execute(
 
     version_keys: VersionKeys = (lambda: tuple(current)) if corpus else tuple(keys)
     if corpus_state is not None and not (corpus_state / CORPUS_MARKER).is_file():
-        marker = {"workspace": workspace, "plan_hash": plan_hash}
+        marker = {
+            "workspace": workspace,
+            "plan_hash": plan_hash,
+            "embedding_model": embedding_model,
+            "embedding_dim": embedding_dim,
+            "pinecone_index": settings.pinecone_index_name,
+        }
         write_text_atomically(corpus_state / CORPUS_MARKER, json.dumps(marker, sort_keys=True))
 
     removed: list[str] = []
 
-    async def run() -> IndexRunResult:
+    def local_engine(run_local: LocalRun) -> tuple[list[IndexPlan], Any]:
+        """Plans and stores for local models: no probe, no ledger, no paid client."""
+        identity = f"{EXTRACTION_MODEL}@{(run_local.digest or '')[:12]}"
+        plans = _load_plans(
+            keys,
+            catalog_path,
+            chunk_config,
+            embedding_model=embedding_model,
+            embedding_dim=embedding_dim,
+            chat_model=identity,
+            max_output_tokens=EXTRACTION_MAX_TOKENS,
+            reasoning_effort=None,
+            output_token_param="max_tokens",
+            search_only=frozenset(keys) - run_local.extract,
+        )
+        extract = _local_extract_func(LOCAL_TIMEOUT_SECONDS) if run_local.extract else None
+
+        async def routed(prompt: str, **options: Any) -> str:
+            if extract is not None and current and current[0] in run_local.extract:
+                reply: str = await extract(prompt, **options)
+                return reply
+            return await no_extraction(prompt)
+
+        rag = _build_sample_rag(
+            workspace=workspace,
+            working_dir=settings.lightrag_dir / workspace,
+            embedding_func=stella_embedding_func(_stella_embedder()),
+            llm_model_func=routed,
+            llm_model_name=identity,
+            cache_extraction=False,
+            max_async=1,
+        )
+        return plans, rag
+
+    async def paid_engine() -> tuple[list[IndexPlan], Any]:
         # A fresh, successful availability probe is a precondition of every real run, not a
         # step a caller could forget: it is never skipped, and it is counted against the same
         # cumulative budget as everything that follows. Plans (and their config_fingerprint,
@@ -759,6 +852,10 @@ def _run_execute(
                 fallback_max_output_tokens=fallback_max_output_tokens,
             ),
         )
+        return plans, rag
+
+    async def run() -> IndexRunResult:
+        plans, rag = await paid_engine() if local is None else local_engine(local)
         await initialize_storages(rag, settings)
         try:
             # Deletions first: evidence a release deleted must not outlive a budget stop.
@@ -881,6 +978,52 @@ def _incremental(
     return increment
 
 
+def _local_run(
+    args: argparse.Namespace,
+    embedding_model: str,
+    keys: tuple[str, ...],
+    catalog_path: Path,
+    chunk_config: ChunkConfig,
+) -> tuple[tuple[str, ...], LocalRun | None, dict[str, Any]]:
+    """The run order, the local configuration and its report entry; ``None`` for a paid run."""
+    local = embedding_model == STELLA_MODEL
+    if local != (args.extraction != "paid"):
+        raise ConfigurationError(
+            "local and paid models are never mixed: use the local Stella embedding model with "
+            "--extraction none or local, or a paid model with --extraction paid"
+        )
+    if (args.extraction == "local") != bool(args.extract_family):
+        raise ConfigurationError("--extract-family goes with --extraction local, and it alone")
+    if not local:
+        return keys, None, {}
+    with VersionCatalog.open(catalog_path) as catalog:
+        counts = {k: len(chunk_blocks(catalog.document(k), chunk_config)) for k in keys}
+    ordered, chosen = extraction_order(
+        keys, counts, args.extract_family, limit=args.extract_chunk_limit
+    )
+    summary = {
+        "extract_versions": len(chosen),
+        "extract_chunks": sum(counts[k] for k in chosen),
+        "search_only_versions": len(keys) - len(chosen),
+    }
+    digest = _ollama_digest() if chosen else None
+    return ordered, LocalRun(args.extraction, chosen, digest), summary
+
+
+def _local_options(args: argparse.Namespace, local: LocalRun) -> dict[str, Any]:
+    """Everything about a local run that an approval of its plan hash must cover."""
+    return {
+        "extraction": local.extraction,
+        "extract_families": list(args.extract_family),
+        "extract_chunk_limit": args.extract_chunk_limit,
+        "extract_keys_sha256": hashlib.sha256(
+            "\n".join(sorted(local.extract)).encode()
+        ).hexdigest(),
+        "ollama_digest": local.digest,
+        "stella_revision": STELLA_REVISION,
+    }
+
+
 def _all_plan(
     args: argparse.Namespace,
     settings: Settings,
@@ -913,6 +1056,9 @@ def _all_plan(
             state_catalog, include_provisional=args.include_provisional
         )
     keys = selected if args.max_versions is None else selected[: args.max_versions]
+    keys, local, local_summary = _local_run(
+        args, embedding_model, keys, state_catalog, chunk_config
+    )
     cap = settings.max_run_cost_usd or Decimal("0.50")
     report = build_dry_run_report(
         keys,
@@ -982,6 +1128,9 @@ def _all_plan(
         options["release"] = release
         options["release_state_sha256"] = hashlib.sha256(state_catalog.read_bytes()).hexdigest()
         options["release_deletes"] = list(removals)
+    if local is not None:
+        options |= _local_options(args, local)
+        report["local"] = local_summary
     report["approval"] = options
     plan_hash = compute_plan_hash(
         selection={p["version_key"]: p["canonical_sha256"] for p in per_version},
@@ -1183,6 +1332,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--approve-plan", default=None, help="the plan hash a dry run printed")
     parser.add_argument(
+        "--extraction",
+        choices=("paid", "none", "local"),
+        default="paid",
+        help="with --all: none indexes for search only, local extracts with Ollama for the "
+        "--extract-family documents (both need the local Stella embedding model)",
+    )
+    parser.add_argument(
+        "--extract-family",
+        action="append",
+        default=[],
+        help="document ID prefix to extract locally, e.g. OB; repeat in priority order",
+    )
+    parser.add_argument("--extract-chunk-limit", type=int, default=DEFAULT_EXTRACT_CHUNKS)
+    parser.add_argument(
         "--release",
         type=int,
         default=None,
@@ -1259,6 +1422,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise ConfigurationError(
                 "no embedding model configured (--embedding-model or settings)"
             )
+        if embedding_model == STELLA_MODEL:  # a local run never prices or calls a paid model
+            chat_model = EXTRACTION_MODEL
+        elif args.extraction != "paid" or args.extract_family:
+            raise ConfigurationError(
+                "--extraction none and local need the local Stella embedding model"
+            )
         max_retries = settings.max_retries if args.max_retries is None else args.max_retries
         if max_retries < 0:
             raise ConfigurationError("--max-retries must not be negative")
@@ -1305,6 +1474,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     keys, removals = served_versions(
                         run_catalog, include_provisional=args.include_provisional
                     )
+                keys, local, _ = _local_run(args, embedding_model, keys, run_catalog, chunk_config)
                 execute_result, run_result = _run_execute(
                     settings,
                     keys,
@@ -1328,6 +1498,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     corpus_state=state,
                     plan_hash=plan_hash,
                     remove=removals,
+                    local=local,
                 )
                 summary = {
                     **execute_result,

@@ -1,0 +1,6 @@
+# Local extraction model: the benchmarked qwen3.5:4b with a bounded context and steady output.
+#   ollama create policypilot-extract -f docker/ollama/Modelfile
+FROM qwen3.5:4b
+PARAMETER num_ctx 8192
+PARAMETER temperature 0
+PARAMETER presence_penalty 0

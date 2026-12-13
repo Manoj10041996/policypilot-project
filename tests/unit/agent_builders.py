@@ -180,6 +180,7 @@ class FixtureServices:
         self.documents = documents or {}
         self.facts = facts or []
         self.supersedes: frozenset[tuple[str, str]] = frozenset()  # recorded lineage
+        self.authority: dict[str, str] = {}  # version key -> the catalog's authority tier
         self.database_path = create_database(
             tmp_path / "cases.sqlite",
             extra_sql=(
@@ -208,7 +209,7 @@ class FixtureServices:
         found = await retrieve_documents(
             VectorStore(self.documents), Catalog(self.documents), self.facts, question, as_of
         )
-        return replace(found, supersedes=self.supersedes)
+        return replace(found, supersedes=self.supersedes, authority=self.authority)
 
     def selector(self) -> SpanSelector:
         return self.model

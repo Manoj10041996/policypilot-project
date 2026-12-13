@@ -38,6 +38,7 @@ _COMPLETION_DELIMITER: Final = "<|COMPLETE|>"
 EMBEDDING_PRICES: Final[Mapping[str, Decimal]] = {
     "text-embedding-3-large": Decimal("0.13"),
     "text-embedding-3-small": Decimal("0.02"),
+    "stella_en_400M_v5-ffeb2b7": Decimal("0"),  # runs on this machine (app.retrieval.local_models)
 }
 # (input, output) USD per 1M tokens. The user independently verified gpt-6.1-terra's standard
 # token rates from OpenAI's own published model page (2026-12-10) and approved adding them here;
@@ -48,6 +49,7 @@ EMBEDDING_PRICES: Final[Mapping[str, Decimal]] = {
 # determines empirically every time rather than assuming either one.
 CHAT_PRICES: Final[Mapping[str, tuple[Decimal, Decimal]]] = {
     "gpt-6.1-terra": (Decimal("1.00"), Decimal("5.00")),
+    "policypilot-extract": (Decimal("0"), Decimal("0")),  # local Ollama model
 }
 
 

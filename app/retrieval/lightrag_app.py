@@ -51,6 +51,8 @@ def build_sample_lightrag(
     llm_model_name: str,
     cosine_threshold: float = 0.2,
     entity_extract_max_gleaning: int = 0,
+    cache_extraction: bool = True,
+    max_async: int | None = None,
 ) -> LightRAG:
     """A LightRAG instance over the production stores, scoped to ``workspace``.
 
@@ -61,8 +63,17 @@ def build_sample_lightrag(
     per chunk): the dry-run cost report (``scripts/ingest.py``) prices exactly one extraction
     call per chunk, so this must match it, not LightRAG's default, or the real run would cost
     about double what was estimated and approved.
+
+    ``cache_extraction=False`` matters when the extraction function differs by version: the cache
+    is keyed by chunk text, so a search-only version's empty reply would be reused for an identical
+    chunk that should be extracted. ``max_async`` limits concurrent model and embedding calls.
     """
+    limits: dict[str, Any] = {}
+    if max_async is not None:
+        limits = {"llm_model_max_async": max_async, "embedding_func_max_async": max_async}
     return LightRAG(
+        enable_llm_cache_for_entity_extract=cache_extraction,
+        **limits,
         working_dir=str(working_dir),
         workspace=workspace,
         kv_storage="JsonKVStorage",

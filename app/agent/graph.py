@@ -280,6 +280,7 @@ def build_graph(services: Services, today: date) -> Any:
                 as_of=resolved.as_of,
                 checkpoint=evidence.checkpoint,
                 supersedes=evidence.supersedes,
+                authority=evidence.authority,
             )
             conflicts, accepted, notes = outcome.unresolved, outcome.quoted, outcome.notes
             if not conflicts and not accepted:

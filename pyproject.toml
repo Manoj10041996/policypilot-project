@@ -33,6 +33,14 @@ dev = [
     "ruff>=0.17.6",
     "types-openpyxl==3.1.5.20261204",
 ]
+# Local models (Stella embeddings). Not installed by default, so CI stays small; install with
+# `uv sync --locked --group local`.
+local = [
+    "sentence-transformers>=3.0.1,<6",
+    "torch>=2.7",
+    # Stella's custom model code was written for transformers 4.
+    "transformers>=4.42,<5",
+]
 
 [build-system]
 requires = ["uv_build>=0.11.4,<0.12"]
@@ -40,6 +48,15 @@ build-backend = "uv_build"
 
 [tool.uv]
 required-version = ">=0.11.4"
+
+# The default torch wheels on Windows are CPU only; the CUDA build comes from PyTorch's index.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu128" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
 
 [tool.uv.build-backend]
 # Root-level app/ package (no src/ layout).
@@ -65,6 +82,12 @@ plugins = ["pydantic.mypy"]
 [[tool.mypy.overrides]]
 module = ["lightrag", "lightrag.*"]
 ignore_missing_imports = true
+
+# Optional local-model libraries: absent in CI.
+[[tool.mypy.overrides]]
+module = ["torch", "sentence_transformers"]
+ignore_missing_imports = true
+follow_imports = "skip"
 
 [tool.pydantic-mypy]
 init_forbid_extra = true

@@ -61,10 +61,11 @@ flowchart LR
 
 - The model only returns ids of offered passages. Code copies the quotes, so a quote cannot be
   invented; a passage that looks like an instruction is withheld from the model.
-- When passages state different periods for one duty: a rule for another product is set aside;
-  different products, or an exception beside a general rule, are both shown; a recorded
-  supersession picks a winner; anything else is refused with both quotes. No document type
-  outranks another and a newer document wins nothing by being newer.
+- When passages state different periods for one duty, the design's conflict order applies: a
+  rule for another product is set aside; different products, or an exception beside a general
+  rule, are both shown; then recorded supersession; then authority (policy > standard >
+  procedure > job aid > wiki/FAQ/email, with a document's tier classified provisionally from its
+  ID). Anything else is refused with both quotes. Recency is never used.
 - A yes or no is given only as far as the dates prove it: a business-day step done within as many
   calendar days is on time under any calendar; otherwise the bank-calendar result is reported as
   not conclusive.
@@ -104,7 +105,8 @@ deployment would need authenticated users, per-role access to case data, TLS and
   default document answers come from the two-version `CPS-SOP-211` sample.
 - A document question takes 6 to 13 seconds to retrieve, because the index is reopened each time.
 - Graph retrieval in `app/retrieval/` is not used by the agent.
-- No approved ranking of document types; wording inside a document that claims to override
-  another is not yet read, and the baseline records no cross-document supersession.
+- Authority tiers come from a document-ID prefix table; memos, minutes and reports are
+  unclassified and settle nothing. Wording that claims to override another document is not yet
+  read, and the baseline records no cross-document supersession.
 - Counting or summing across cases is not supported.
 - The planner is rules based; unusual phrasing can take the document route.

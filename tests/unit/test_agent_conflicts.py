@@ -1,5 +1,6 @@
-"""Disagreeing sources: applicability, scope and recorded supersession may settle them; nothing
-else does. No document type outranks another, and a newer document wins nothing by being newer."""
+"""Disagreeing sources are settled in the approved diagram's order: applicability and scope, then
+recorded supersession, then document authority (policy > standard > procedure > job aid >
+wiki/FAQ/email). A newer document wins nothing by being newer."""
 
 from datetime import date
 from pathlib import Path
@@ -89,3 +90,51 @@ def test_without_supported_precedence_it_abstains(
 def test_when_neither_rule_applies_to_the_question_nothing_is_claimed(tmp_path: Path) -> None:
     response = ask(services(tmp_path, WIRE_3, QUICKSEND_5), DEBIT, as_of="2024-01-01")
     assert response.refusal_reason is RefusalReason.NOT_COVERED and response.citations == ()
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "winner"),
+    [
+        ("policy", "procedure", GENERAL_10),
+        ("procedure", "policy", GENERAL_5),
+        ("job_aid", "wiki_faq_email", GENERAL_10),
+    ],
+)
+def test_the_higher_authority_tier_wins_and_the_answer_says_why(
+    tmp_path: Path, first: str, second: str, winner: str
+) -> None:
+    built = services(
+        tmp_path, GENERAL_10, GENERAL_5, authority={"AAA-001@v1": first, "BBB-001@v1": second}
+    )
+    response = ask(built, ANY, as_of="2024-01-01")
+    assert not response.refused and quotes(response) == {winner}
+    assert "outranks" in response.answer and "classified by its document ID" in response.answer
+
+
+@pytest.mark.parametrize(
+    "tiers",
+    [
+        {"AAA-001@v1": "procedure", "BBB-001@v1": "procedure"},
+        {"AAA-001@v1": "policy", "BBB-001@v1": "unclassified"},
+        {"AAA-001@v1": "policy"},
+    ],
+    ids=["same-tier", "one-unclassified", "one-unknown"],
+)
+def test_authority_settles_nothing_unless_both_tiers_are_known_and_differ(
+    tmp_path: Path, tiers: dict[str, str]
+) -> None:
+    built = services(tmp_path, GENERAL_10, GENERAL_5, authority=tiers)
+    response = ask(built, ANY, as_of="2024-01-01")
+    assert response.refusal_reason is RefusalReason.UNRESOLVED_CONFLICT
+
+
+def test_recorded_supersession_comes_before_authority(tmp_path: Path) -> None:
+    built = services(
+        tmp_path,
+        GENERAL_10,
+        GENERAL_5,
+        supersedes=frozenset({("BBB-001@v1", "AAA-001@v1")}),
+        authority={"AAA-001@v1": "policy", "BBB-001@v1": "procedure"},
+    )
+    response = ask(built, ANY, as_of="2024-01-01")
+    assert quotes(response) == {GENERAL_5}
