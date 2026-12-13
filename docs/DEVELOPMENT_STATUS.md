@@ -1,7 +1,7 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-13 (corpus lifecycle eligibility: implemented on `feat/corpus-lifecycle`,
-**not committed**; see Corpus lifecycle below. Previous: 2026-12-13, Task 11 — normalization and fingerprinting: **completed**; commit
+Last verified: 2026-12-13 (corpus lifecycle eligibility: **completed**; commit `9e10552`, merged
+into `main` as `5683fa7`, pushed, CI run 49103145273 success; see Corpus lifecycle below. Previous: 2026-12-13, Task 11 — normalization and fingerprinting: **completed**; commit
 `c0b04dc`, merged into `main` as `325683d`, pushed, CI run 49093748009 success; see Task 11 below.
 Previous: 2026-12-13, Phase 8 slice 1 — evaluation **infrastructure** complete, offline:
 commit `2aa3cf9`, merged into `main` as `4d71115`, pushed, CI run 49078945703 success; the AI
@@ -1333,7 +1333,7 @@ corpus checks above are verified locally only.
 `--all --execute` wiring; a budget above the $1.00 cap. Separately open: calculator routing for
 deadline questions without a case number, and release-aware retrieval.
 
-### Corpus lifecycle eligibility — rule set A (branch `feat/corpus-lifecycle`)
+### Corpus lifecycle eligibility — rule set A (completed; commit `9e10552` on `feat/corpus-lifecycle`, `--no-ff` merge `5683fa7`; pushed, CI run 49103145273 success)
 
 Baseline lifecycle facts for every version. Approved by the user with safeguards; the eligibility
 engine's date logic is unchanged. Decisions D180–D185 replace the pilot's D151–D154.
@@ -1395,6 +1395,19 @@ passed, 2 skipped**; the lifecycle, passage-cap and release-replay corpus tests 
 date or status is trusted as provisional; statements inside release documents do not end other
 baseline documents; document-version validity only (rule-level dates are still item 43).
 Nothing is persisted, and no index or full-corpus retrieval exists yet.
+
+**After merge:** on `main` (tree identical to the branch), format, lint and strict types pass and all
+unit and regression tests pass (2,785 passed, 2 skipped; an earlier run was stopped by the user
+and repeated). The corpus integration tests were not repeated. CI run
+[49103145273](https://github.com/Manoj10041996/policypilot-project/actions/runs/49103145273) on
+`5683fa7` (Ubuntu): **success**, first attempt, 2,795 passed, 115 skipped, 23 deselected; format,
+lint, types pass. pages-build-deployment run 49103143673 success. CI has no reference corpus, so
+the coverage figures and corpus tests are verified locally only.
+
+**Remaining blockers for full-corpus answering:** the `--all --execute` wiring; a budget above the
+$1.00 cap; retrieval and `scripts.ask` using these facts beyond the `CPS-SOP-211` sample; reading a
+release state and indexing release content. Separately open: calculator routing for deadline
+questions without a case number; rule-level effective dates (item 43).
 
 ## 4. Decisions
 
@@ -2288,7 +2301,7 @@ paid call.
 | CI access to reference data: clone upstream at `799585d` with `-c core.autocrlf=false`, or keep data-dependent tests out of default CI | Foundation |
 | User review of the 29 OCR reference transcriptions (`artifacts/ocr_reference/pages/`); only reviewed references can make OCR spans `source_verified` | User |
 | Identity collisions DOP-210@v2 and DOP-211@v2 (edited legacy copies) and the unresolved records (20 emails without a version, XLS-ESC v4 ID conflict, Approval Authority Matrix with two registry rows) need a user or authority decision, or release semantics | User / later tasks |
-| Baseline lifecycle derivation: turn catalog evidence into lifecycle facts (starts, established open ends, supersession only where established) and decide the 65 registry-`superseded` versions with evidence, not status labels | Parsing/catalog — needs a plan and approval |
+| Baseline lifecycle derivation: **done** for the corpus (D180–D185); 27 versions stay unresolved and 2 blocked, listed by `scripts.lifecycle_report` | Closed |
 | Lifecycle integration: persisted eligibility in SQLite (schema migration), and reading a release state from the retrieval filter, `scripts.ask`, the API and evaluation (release events already become facts, Phase 7) | Releases / retrieval — needs a plan and approval |
 | Change-release follow-ups: a production index of release content (paid; needs a budget, and merged entity summaries must not keep deleted text); `submission/changes_applied.md`; the `DOP-210@v2` collision and unresolved identities. `DOP-211@v2` stays blocked by decision (D167) | Releases — needs a plan and approval |
 | Authority resolution: the rule table (`[rule_from, rule_to)`, scope, correction history), precedence by authority, scope, effective dates and explicit overrides (never recency alone), and conflict detection; replaces the provisional prefix tiers (D68) | Conflict / answers — needs a plan and approval |
@@ -2299,7 +2312,7 @@ paid call.
 | **Task 20 follow-ups:** full-corpus `--all --execute` wiring (production workspace, its own ledger, `--approve-plan` check against a fresh dry run), after Task 11 and a separate budget approval above the $1.00 cap; the decision whether the 111 provisional versions (524 chunks) are indexed; a Linux-container run of the Task 20 tests | Indexing — needs a plan and approval |
 | **Task 21 follow-ups:** wiring retrieval to real lifecycle facts (baseline derivation, then releases); claim and override extraction from candidate chunks (agent task); a rule table for rule-level effective dates (item 43); a live retrieval check against the Task 19 sample workspace (two query embeddings, needs approval); a validated extraction step that produces trusted claims and overrides (D139); temporal retrieval evaluation probes for graph paths supported only by ineligible versions (item 60) | Retrieval/agent — needs a plan and approval |
 | Bulk real-corpus indexing into LightRAG with the production stores (Neo4j graph, Pinecone vectors); the future ingestion implementation must use `ainsert_custom_chunks` for document-version identities (D111) and keep `delete_llm_cache=False` unless no surviving version shares the deleted version's exact text (D112) | Indexing — needs a plan and approval; depends on Task 11. A two-version sample exists (Task 19); a changed generation configuration needs a fresh workspace (D122) |
-| **Phase 8 remaining:** lifecycle facts for the whole corpus; full-corpus indexing wiring and budget; calculator routing for deadline questions without a case number; release-aware retrieval and an index of release content; then paid evaluation of `baseline` and `release_1..3`, failure analysis, the `/ask` endpoint, the backend Dockerfile and `submission/` | Each needs a plan and approval; paid runs need a budget |
+| **Phase 8 remaining:** full-corpus indexing wiring and budget; calculator routing for deadline questions without a case number; release-aware retrieval and an index of release content; then paid evaluation of `baseline` and `release_1..3`, failure analysis, the `/ask` endpoint, the backend Dockerfile and `submission/` | Each needs a plan and approval; paid runs need a budget |
 | **Phase 6 follow-ups:** focused evaluations (the runner exists, Phase 8; paid runs not done); aggregate queries; bank targets beside legal limits; the `CLAUDE.md` section 9 starter-state text | Agent, on approval |
 | **Phase 5 follow-ups:** typed aggregate queries for database questions; **pending:** the live eCFR smoke test and the section 10 focused evaluations; verification of an operating calendar; the `CLAUDE.md` section 9 starter-state text, which still says no tools exist | Agent, or on approval |
 | **Baseline lifecycle pilot follow-ups:** the other two-version families, then families with three or more; further "Supersedes" formats (58 versions have such a row, in several styles); cross-document replacement such as `DOP-211`; persisting eligibility and wiring it into retrieval | Parsing/catalog — needs a plan and approval |
@@ -2424,10 +2437,9 @@ paid call.
     (Task 13 item 5) but not implemented; the append-only triggers do not stop a deliberate
     `DROP TABLE`.
 
-40. Eligibility is only partly connected: baseline facts are derived for the `CPS-SOP-211` pilot
-    and for the families a release touches, and release events become facts (Phase 7). Decisions are
-    not stored, and no release state reaches `scripts.ask`. Catalog versions stay `undetermined`
-    (D66).
+40. Eligibility is derived for the whole baseline (D180–D185) but decisions are not stored, and `scripts.ask`
+    still answers documents from the `CPS-SOP-211` sample only and reads no release state. Catalog versions stay
+    `undetermined` (D66).
 41. Supersession, open ends and expiry dates must be supplied as established facts; nothing infers
     them. Without baseline derivation, most baseline versions would have an unknown end and be
     ineligible.
@@ -2551,9 +2563,7 @@ paid call.
     check depends on SQLite `EXPLAIN` opcodes (its tests pass on Windows and on Linux CI); `prompt_payload` binds only
     code that calls it (a static test flags new uses of free-form SQL).
 
-75. **Lifecycle pilot, one family only.** Only `CPS-SOP-211` v1/v2 has been derived and verified. Item
-    40 is otherwise unchanged: no other version has lifecycle facts, and nothing is eligible in
-    retrieval for the real corpus (item 58).
+75. **Lifecycle pilot** (one family) is superseded by the corpus derivation; its results are unchanged.
 76. **Lifecycle pilot, a missed retirement is possible.** End statements are found by a word list and
     the document ID. A statement worded differently ("is void"), or naming the document only by its
     title, would not be seen and v2 would stay open.
@@ -2586,9 +2596,8 @@ paid call.
 87. **Releases, the supplied DELETE purges nothing from an index**, because its version is a blocked
     collision that was never indexed. Purging is covered by synthetic tests and a scratch-only
     made-up DELETE of the memo.
-88. **Releases, lifecycle coverage is narrow.** Facts exist only for families a release touches.
-    `DOP-211@v1` is `end_unknown` (cross-document replacement is not derived). `WI-031@v1` is
-    eligible for dates before its retirement only from the release that states the retirement.
+88. **Releases, lifecycle coverage** (only touched families) is closed: release states add events on top of
+    the corpus baseline facts.
 89. **Releases, one writer.** Runs on one state folder must not overlap. Fact derivation re-reads
     every baseline file per touched family (about 5 s for a release state).
 
@@ -2599,7 +2608,7 @@ paid call.
 | Remaining test suites | `tests/integration`, `regression`, `end_to_end` | Foundation onward |
 | Claude Code settings, rules, hook | `.claude/` | Deferred; user-supplied |
 | Answer evaluation runs (runner and scorer implemented, Phase 8 slice 1; no paid or official run yet) | `app/evaluation/`, `scripts/run_evaluation.py` | Evaluation |
-| Baseline lifecycle derivation (pilot only: CPS-SOP-211 v1/v2, D151–D154) and persisted eligibility (pure eligibility rules exist, D71–D80) | `app/lifecycle/`, `app/storage/` | Parsing/catalog |
+| Persisted eligibility (baseline facts are derived corpus-wide on demand, D180–D185; nothing is stored) | `app/lifecycle/`, `app/storage/` | Parsing/catalog |
 | Pinecone LightRAG adapter (implemented; verified offline and by seven live smoke tests, Task 17; merged and pushed, CI success); native Neo4j graph storage for LightRAG, with a database guard and workspace isolation (implemented and verified offline and against the live container, Task 18; merged and pushed, CI success) | `app/storage/` | Storage compatibility |
 | Indexing and retrieval; Task 19 added a two-version sample indexing path (`app/ingestion/chunking.py`, `app/ingestion/sample_indexing.py`, `app/retrieval/`, `scripts/ingest.py`; merged and pushed, CI success; no bulk indexing, no retrieval orchestration); Task 20 added offline corpus readiness (`--validate`), `--all --dry-run` planning and recoverable, failure-isolating execution of named versions (merged and pushed, CI success; full-corpus execution disabled pending Task 11, compatibility verification and budget approval); `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval; Task 21 added offline candidate retrieval, as-of enforcement and conflict resolution (`app/retrieval/models.py`, `canonical.py`, `vector.py`, `graph.py`, `eligible.py`, `conflicts.py`; merged and pushed, CI success; lifecycle decisions are injected, no real corpus wiring) | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
 | Deadline, SQL and regulation tools (implemented and verified offline, Phase 5; merged and pushed, CI success; called by the Phase 6 workflow (merged); live eCFR smoke test and focused evaluations pending) | `app/tools/` | Tools |
