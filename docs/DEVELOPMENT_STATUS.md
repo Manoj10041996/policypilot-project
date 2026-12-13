@@ -1461,6 +1461,30 @@ approve a paid 25-version pilot (about $2 at the sample's rate; its selection is
 minutes and 5 procedures); then the full run (about $25 plus unmeasured entity summaries; worst
 case $146, stopped by the cap); then retrieval reading the new workspace.
 
+### Backend completion (branch `feat/backend-completion`, not committed; 2026-12-13)
+
+Approved completion scope; all offline, no paid call and no live indexing.
+
+| Change | What | Verified by |
+|:--|:--|:--|
+| `POST /ask` | CLI path over HTTP, one error shape, paid calls a server setting | tests; container smoke test |
+| Deadline questions with their own facts | parsed by code, periods from verified regulation text; ambiguity falls through | tests; 6 development questions answered, dates checked by hand, **not** compared with reference answers |
+| Routing fixes | "by what date" is deadline wording; a count stated by a report is not a database aggregate | tests |
+| Index selection | `POLICYPILOT_DOCUMENT_INDEX` picks the full-corpus workspace | tests with fake stores |
+| Release states | `POLICYPILOT_RELEASE` picks catalog, facts and checkpoint; evaluation follows its checkpoint | tests; real releases applied offline to a scratch folder |
+| Release indexing | `scripts.ingest --all --release N`: index additions, remove deletions, plan-hash bound | tests with fake model and stores; **never run live** |
+| Operations | `/health/ready`; strict, restart-persistent server budget | tests; container smoke test |
+| Deployment | `Dockerfile`, `backend` Compose service | image built; ready 200, calculation answered, model question refused 503, non-root, read-only |
+| Submission | `scripts.verify_submission`, `ARCHITECTURE.md`, `changes_applied.md` | tests; validator reports the two files still missing |
+
+Real release increments against the 329 baseline versions: 28, 11 and 6 chunks to add, none to
+remove. Development run `dev`, deadline and database types: 11 ran, 0 judged (free text).
+
+**Not done:** paid pilot and full indexing; any answer-quality evaluation; official checkpoints;
+`predictions.jsonl`, `EVAL_REPORT.md`; connecting the graph retrieval and conflict resolver;
+aggregate case counts. **Limits:** no authentication; a torn ledger line stops paid requests; the
+LLM cache of a deleted version may survive a crash between its deletion and the cache purge.
+
 ## 4. Decisions
 
 | # | Decision | Reason |

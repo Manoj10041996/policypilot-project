@@ -111,6 +111,14 @@ class Settings(BaseSettings):
         "neo4j", min_length=3, max_length=63, validation_alias="NEO4J_DATABASE"
     )
 
+    # Which state answers come from: 0 the baseline catalog, N the published release_N state.
+    release: int = Field(0, ge=0, le=99, validation_alias="POLICYPILOT_RELEASE")
+
+    # The full-corpus workspace that document answers come from; unset means the sample index.
+    document_index: str | None = Field(
+        None, pattern=r"^[a-z][a-z0-9_]{0,31}$", validation_alias="POLICYPILOT_DOCUMENT_INDEX"
+    )
+
     # LightRAG's own working directory and workspace (Task 18); ignored runtime state.
     lightrag_dir: Path = Field(
         Path("artifacts/lightrag"), validation_alias="POLICYPILOT_LIGHTRAG_DIR"
@@ -155,6 +163,9 @@ class Settings(BaseSettings):
     max_run_cost_usd: Annotated[Decimal, Field(gt=0, allow_inf_nan=False)] | None = Field(
         None, validation_alias="POLICYPILOT_MAX_RUN_COST_USD"
     )
+
+    # Whether POST /ask may make paid model calls. The run budget then covers one server process.
+    api_allow_paid: bool = Field(False, validation_alias="POLICYPILOT_API_ALLOW_PAID")
 
     log_level: LogLevel = Field("INFO", validation_alias="POLICYPILOT_LOG_LEVEL")
 

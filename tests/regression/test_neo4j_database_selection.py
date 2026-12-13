@@ -23,6 +23,7 @@ from neo4j.exceptions import ClientError
 import app.agent.services as services_module
 import app.storage.pinecone_vector as pinecone_vector
 import scripts.ingest as ingest_module
+from app.agent.index import IndexSelection
 from app.agent.services import SettingsServices
 from scripts.ask import main as ask_main
 from tests.unit.agent_builders import Catalog, FakeSelector, VectorStore, document_of, version_facts
@@ -180,7 +181,10 @@ def run_ask(fake: FakeNeo4j, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     embedded: list[list[str]] = []
     monkeypatch.setenv("PINECONE_API_KEY", "fake-pinecone-key")
     monkeypatch.setenv("PINECONE_INDEX_NAME", "fake-index")
-    monkeypatch.setattr(SettingsServices, "_sample", lambda self: (Catalog(documents), facts))
+    selection = IndexSelection("task19samplev2", tuple(documents), "the sample", tmp_path)
+    monkeypatch.setattr(
+        SettingsServices, "_index", lambda self: (Catalog(documents), facts, selection)
+    )
     monkeypatch.setattr(
         SettingsServices, "selector", lambda self: FakeSelector('{"span_ids": ["S1"]}')
     )

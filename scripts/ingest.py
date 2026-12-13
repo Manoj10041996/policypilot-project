@@ -41,6 +41,7 @@ command or a budget stop; 3 an execute run stopped on a storage error or an unkn
 import argparse
 import asyncio
 import contextlib
+import hashlib
 import inspect
 import json
 import os
@@ -77,6 +78,9 @@ from app.ingestion.sample_indexing import (
     load_manifest,
     write_text_atomically,
 )
+from app.lifecycle.apply import STATE_FILE, state_dir
+from app.lifecycle.release_facts import served_versions
+from app.lifecycle.release_index import remove_version
 from app.retrieval.lightrag_app import build_sample_lightrag, llm_cache_identity_name
 from app.retrieval.openai_models import (
     CHAT_PRICES,
@@ -657,6 +661,7 @@ def _run_execute(
     report_path: Path | None = None,
     corpus_state: Path | None = None,
     plan_hash: str | None = None,
+    remove: Sequence[str] = (),
 ) -> tuple[dict[str, Any], IndexRunResult]:
     """With ``corpus_state`` this is a full-corpus run: the strict budget, automatic resume of
     interrupted versions, per-version usage and the workspace marker."""
@@ -685,6 +690,8 @@ def _run_execute(
     if corpus_state is not None and not (corpus_state / CORPUS_MARKER).is_file():
         marker = {"workspace": workspace, "plan_hash": plan_hash}
         write_text_atomically(corpus_state / CORPUS_MARKER, json.dumps(marker, sort_keys=True))
+
+    removed: list[str] = []
 
     async def run() -> IndexRunResult:
         # A fresh, successful availability probe is a precondition of every real run, not a
@@ -754,6 +761,13 @@ def _run_execute(
         )
         await initialize_storages(rag, settings)
         try:
+            # Deletions first: evidence a release deleted must not outlive a budget stop.
+            entries = load_manifest(manifest_path)
+            for key in remove:
+                if key in entries:
+                    announce(key)
+                    if await remove_version(rag, key, entries, manifest_path):
+                        removed.append(key)
             return await _execute_plans(
                 rag,
                 plans,
@@ -774,6 +788,7 @@ def _run_execute(
         {
             "mode": "execute",
             "workspace": workspace,
+            "removed": removed,
             "cumulative_spent_usd": str(budget.spent),
             "cumulative_cap_usd": str(cap),
             "indexed": [
@@ -828,6 +843,44 @@ def _load_readiness(path: Path, catalog_path: Path) -> dict[str, Any]:
     return stored
 
 
+def _release_state(settings: Settings, release: int, baseline_catalog: Path) -> Path:
+    """The published state of ``release``, built from the baseline that was indexed."""
+    state = state_dir(settings.release_dir, release) / STATE_FILE
+    if not state.is_file():
+        raise ConfigurationError(
+            f"release {release} has not been applied: run `python -m scripts.apply_changes`"
+        )
+    if catalog_baseline_digests(state) != catalog_baseline_digests(baseline_catalog):
+        raise ConfigurationError(f"release {release} was applied to a different catalog baseline")
+    return state
+
+
+def _incremental(
+    args: argparse.Namespace,
+    release: int,
+    add: tuple[str, ...],
+    remove: tuple[str, ...],
+    **pricing: Any,
+) -> dict[str, Any]:
+    """What a release run would add and remove, and the estimate for the additions only."""
+    increment: dict[str, Any] = {
+        "release": release,
+        "add": list(add),
+        "remove": list(remove),
+        "chunks": 0,
+        "expected_cost_usd": "0",
+        "max_cost_usd": "0",
+    }
+    if add:
+        estimate = build_dry_run_report(add, **pricing)
+        increment |= {
+            "chunks": estimate["total_chunks"],
+            "expected_cost_usd": estimate["chat"]["expected_cost_usd"],
+            "max_cost_usd": estimate["combined_max_cost_usd"],
+        }
+    return increment
+
+
 def _all_plan(
     args: argparse.Namespace,
     settings: Settings,
@@ -841,14 +894,29 @@ def _all_plan(
 ) -> tuple[dict[str, Any], str]:
     """The full-corpus dry-run report and its plan hash (selection, configuration, preflight,
     catalog baseline and workspace). Offline: reads the catalog and the readiness report."""
+    # Readiness is a property of the baseline; a release's content was checked when applied.
     readiness = _load_readiness(args.readiness_path, catalog_path)
-    selected = select_versions(catalog_path, include_provisional=args.include_provisional)
-    keys = selected if args.max_versions is None else selected[: args.max_versions]
+    release: int | None = args.release
+    state_catalog = catalog_path
+    removals: tuple[str, ...] = ()
     workspace = args.workspace or settings.lightrag_workspace
+    if release is None:
+        selected = select_versions(catalog_path, include_provisional=args.include_provisional)
+    else:
+        if not (DEFAULT_INGEST_DIR / workspace / CORPUS_MARKER).is_file():
+            raise ConfigurationError(
+                f"--release extends a baseline index; {workspace!r} has none yet (run without "
+                "--release first)"
+            )
+        state_catalog = _release_state(settings, release, catalog_path)
+        selected, removals = served_versions(
+            state_catalog, include_provisional=args.include_provisional
+        )
+    keys = selected if args.max_versions is None else selected[: args.max_versions]
     cap = settings.max_run_cost_usd or Decimal("0.50")
     report = build_dry_run_report(
         keys,
-        catalog_path=catalog_path,
+        catalog_path=state_catalog,
         workspace=workspace,
         embedding_model=embedding_model,
         embedding_dim=args.embedding_dim,
@@ -862,6 +930,25 @@ def _all_plan(
         usage_log=args.usage_log,
         calibration_manifest=args.calibration_manifest,
     )
+    if release is not None:
+        indexed = load_manifest(DEFAULT_INGEST_DIR / workspace / "manifest.json")
+        report["incremental"] = _incremental(
+            args,
+            release,
+            tuple(k for k in keys if k not in indexed),
+            tuple(k for k in removals if k in indexed),
+            catalog_path=state_catalog,
+            workspace=workspace,
+            embedding_model=embedding_model,
+            embedding_dim=args.embedding_dim,
+            chat_model=chat_model,
+            chunk_config=chunk_config,
+            max_retries=max_retries,
+            max_run_cost_usd=cap,
+            max_output_tokens=args.max_output_tokens,
+            reasoning_effort=args.reasoning_effort,
+            fallback_max_output_tokens=args.fallback_max_output_tokens,
+        )
     by_class: dict[str, int] = readiness["versions"]["by_class"]
     indexable = {VersionClass.INDEXABLE_CONFIRMED.value, VersionClass.INDEXABLE_PROVISIONAL.value}
     per_version = report.pop("per_version")
@@ -890,6 +977,11 @@ def _all_plan(
         "entity_extract_max_gleaning": builder["entity_extract_max_gleaning"].default,
         "cosine_threshold": builder["cosine_threshold"].default,
     }
+    if release is not None:
+        # Bound to the state and to everything it deletes, so the hash survives a resume.
+        options["release"] = release
+        options["release_state_sha256"] = hashlib.sha256(state_catalog.read_bytes()).hexdigest()
+        options["release_deletes"] = list(removals)
     report["approval"] = options
     plan_hash = compute_plan_hash(
         selection={p["version_key"]: p["canonical_sha256"] for p in per_version},
@@ -1090,6 +1182,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="accepted sample manifest used with --usage-log for the empirical cost reference",
     )
     parser.add_argument("--approve-plan", default=None, help="the plan hash a dry run printed")
+    parser.add_argument(
+        "--release",
+        type=int,
+        default=None,
+        help="with --all: bring a corpus workspace up to the state after release N (index its "
+        "new versions, remove the ones it deleted)",
+    )
     parser.add_argument("--reference-root", type=Path, default=None, help="--validate only")
     parser.add_argument("--transcript-dir", type=Path, default=None, help="--validate only")
     parser.add_argument("--reference-dir", type=Path, default=None, help="--validate only")
@@ -1123,6 +1222,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         settings = load_settings()
         if args.include_provisional and not args.all:
             raise ConfigurationError("--include-provisional is only meaningful with --all")
+        if args.release is not None:
+            if not args.all or args.release < 1:
+                raise ConfigurationError("--release needs --all and a release number from 1")
+            if args.max_versions is not None:
+                raise ConfigurationError("--max-versions cannot be combined with --release")
         if args.max_versions is not None and (not args.all or args.max_versions < 1):
             raise ConfigurationError("--max-versions needs --all and a number of at least 1")
         if args.all and args.execute and not NORMALIZATION_READY:
@@ -1192,11 +1296,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "or the workspace changed); review a fresh --all --dry-run"
                     )
                 assert state is not None
-                keys = _selected_keys(args, catalog_path)
+                removals: tuple[str, ...] = ()
+                run_catalog = catalog_path
+                if args.release is None:
+                    keys = _selected_keys(args, catalog_path)
+                else:
+                    run_catalog = _release_state(settings, args.release, catalog_path)
+                    keys, removals = served_versions(
+                        run_catalog, include_provisional=args.include_provisional
+                    )
                 execute_result, run_result = _run_execute(
                     settings,
                     keys,
-                    catalog_path=catalog_path,
+                    catalog_path=run_catalog,
                     workspace=args.workspace,
                     embedding_model=embedding_model,
                     embedding_dim=args.embedding_dim,
@@ -1215,6 +1327,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     report_path=state / "report.json",
                     corpus_state=state,
                     plan_hash=plan_hash,
+                    remove=removals,
                 )
                 summary = {
                     **execute_result,

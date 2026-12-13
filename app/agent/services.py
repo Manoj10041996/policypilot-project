@@ -5,17 +5,21 @@ and a document question also needs a paid query embedding and the live sample in
 refused unless the caller allowed paid calls, whatever keys and budget the settings hold.
 """
 
-import json
 import re
+from dataclasses import replace
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final, Protocol
 
 from app.agent.documents import DocumentEvidence, retrieve_documents
+from app.agent.index import IndexSelection, select_index
 from app.core.config import ConfigurationError, Settings
 from app.ingestion.models import ParsedDocument
+from app.lifecycle.apply import STATE_FILE, state_dir
 from app.lifecycle.baseline import derive_baseline_facts, read_baseline_inventory
-from app.lifecycle.facts import LifecycleFact
+from app.lifecycle.facts import Checkpoint, LifecycleFact
+from app.lifecycle.release_facts import state_checkpoint, state_facts
 from app.prompts.select_spans import PROMPT_VERSION
 from app.retrieval.lightrag_app import build_sample_lightrag
 from app.retrieval.openai_models import (
@@ -26,6 +30,7 @@ from app.retrieval.openai_models import (
     chat_cost,
     check_chat_availability,
     embedding_cost,
+    load_total_spent,
     make_chat_func,
     make_embedding_func,
 )
@@ -43,10 +48,6 @@ from app.tools.regulation_retrieval import RegulationRetriever
 from app.tools.regulations import LocalRegulations
 from app.tools.verified_rules import VerifiedRuleProvider
 
-# The only indexed documents: the Task 19 sample (CPS-SOP-211 versions 1 and 2).
-SAMPLE_VERSIONS: Final = ("CPS-SOP-211@v1", "CPS-SOP-211@v2")
-SAMPLE_WORKSPACE: Final = "task19samplev2"
-SAMPLE_MANIFEST: Final = Path("artifacts/task19/manifest_v2.json")
 SAMPLE_EMBEDDING_MODEL: Final = "text-embedding-3-large"
 SAMPLE_EMBEDDING_DIM: Final = 1024
 USAGE_LOG: Final = Path("artifacts/ask/usage.jsonl")
@@ -84,10 +85,13 @@ class Services(Protocol):
 
 
 class _Documents:
-    """Canonical text of the sample versions only, read once from the catalog."""
+    """Canonical text of the indexed versions only, read once from the catalog."""
 
     def __init__(self, documents: dict[str, ParsedDocument]) -> None:
         self._documents = documents
+
+    def holds(self, key: str) -> bool:
+        return key in self._documents
 
     def document(self, key: str) -> ParsedDocument:
         return self._documents[key]
@@ -113,6 +117,7 @@ class _OpenAiSelector:
                 budget=self._budget,
                 timeout=self._timeout,
                 usage_log=self._usage_log,
+                strict=True,
             )
             self._chat = make_chat_func(
                 self._client,
@@ -125,6 +130,7 @@ class _OpenAiSelector:
                 output_token_param=available.output_token_param,
                 reasoning_effort="none",
                 version_keys=(PROMPT_VERSION,),
+                strict=True,  # failed attempts are charged; input is bounded by its bytes
             )
         reply: str = await self._chat(user, system_prompt=system)
         return reply
@@ -132,15 +138,23 @@ class _OpenAiSelector:
 
 class SettingsServices:
     def __init__(
-        self, settings: Settings, *, allow_paid: bool = False, usage_log: Path = USAGE_LOG
+        self,
+        settings: Settings,
+        *,
+        allow_paid: bool = False,
+        usage_log: Path = USAGE_LOG,
+        persist_budget: bool = False,
     ) -> None:
         self.settings = settings
         self._allow_paid = allow_paid
         self._usage_log = usage_log
+        # A long-lived server keeps one ledger, so a restart must not reset what it may spend.
+        self._persist_budget = persist_budget
         self._budget: RunBudget | None = None
         self._client: Any = None
         self._selector: SpanSelector | None = None
         self._facts: list[LifecycleFact] | None = None  # derived once: it reads the whole corpus
+        self._documents: tuple[IndexSelection, _Documents] | None = None
 
     # --- local tools --------------------------------------------------------------------------
 
@@ -175,7 +189,8 @@ class SettingsServices:
         if self._budget is None:
             from openai import AsyncOpenAI
 
-            self._budget = RunBudget(cap=cap)
+            spent = load_total_spent(self._usage_log) if self._persist_budget else Decimal("0")
+            self._budget = RunBudget(cap=cap, spent=spent)
             self._client = AsyncOpenAI(
                 api_key=self.settings.openai_api_key.get_secret_value(), max_retries=0
             )
@@ -193,38 +208,59 @@ class SettingsServices:
             )
         return self._selector
 
-    def _sample(self) -> tuple[_Documents, list[Any]]:
-        """The offline prerequisites of a document question: catalog and sample-index record."""
-        if not self.settings.catalog_path.is_file():
+    def _state_catalog(self) -> Path:
+        release = self.settings.release
+        if release == 0:
+            if not self.settings.catalog_path.is_file():
+                raise ConfigurationError(
+                    "the version catalog is missing: run `python -m scripts.build_catalog`"
+                )
+            return self.settings.catalog_path
+        state = state_dir(self.settings.release_dir, release) / STATE_FILE
+        if not state.is_file():
             raise ConfigurationError(
-                "the version catalog is missing: run `python -m scripts.build_catalog`"
+                f"release {release} has not been applied: run `python -m scripts.apply_changes` "
+                "for each release up to it"
             )
-        indexed: dict[str, Any] = (
-            json.loads(SAMPLE_MANIFEST.read_text(encoding="utf-8"))
-            if SAMPLE_MANIFEST.is_file()
-            else {}
-        )
-        if any(indexed.get(key, {}).get("status") != "processed" for key in SAMPLE_VERSIONS) or (
-            not (self.settings.lightrag_dir / SAMPLE_WORKSPACE).is_dir()
-        ):
-            raise ConfigurationError(
-                "the sample index is missing: see the README's sample-index prerequisite"
-            )
-        with VersionCatalog.open(self.settings.catalog_path) as catalog:
+        return state
+
+    def _index(self) -> tuple[_Documents, list[Any], IndexSelection]:
+        """The offline prerequisites of a document question: catalog and indexing record.
+
+        The index may hold versions a later release added. The state being answered does not
+        know them, so they are left out here and dropped from any search result.
+        """
+        path = self._state_catalog()
+        selection = select_index(self.settings)
+        release = self.settings.release
+        with VersionCatalog.open(path) as catalog:
             if self._facts is None:
-                inventory = read_baseline_inventory(catalog)
-                self._facts = list(derive_baseline_facts(inventory).facts)
-            documents = {key: catalog.document(key) for key in SAMPLE_VERSIONS}
-        return _Documents(documents), self._facts
+                if release == 0:
+                    facts = derive_baseline_facts(read_baseline_inventory(catalog)).facts
+                else:
+                    if state_checkpoint(catalog).sequence != release:
+                        raise ConfigurationError(
+                            f"the state in {path.parent.name} is not release {release}"
+                        )
+                    facts = state_facts(catalog)
+                self._facts = list(facts)
+            if self._documents is None or self._documents[0] != selection:
+                texts = {}
+                for key in selection.keys:
+                    version = catalog.version(key)
+                    if version is not None and version.text_id is not None:
+                        texts[key] = catalog.text_document(version.text_id)
+                self._documents = (selection, _Documents(texts))
+        return self._documents[1], self._facts, selection
 
     async def document_evidence(self, question: str, as_of: date) -> DocumentEvidence:
-        source, facts = self._sample()
+        source, facts, selection = self._index()
         client, budget = self._paid()
         settings = self.settings
         if settings.pinecone_api_key is None or settings.neo4j_password is None:
             raise ConfigurationError("PINECONE_API_KEY and NEO4J_PASSWORD must be set")
         if settings.embedding_model not in (None, SAMPLE_EMBEDDING_MODEL):
-            raise ConfigurationError(f"the sample index was built with {SAMPLE_EMBEDDING_MODEL}")
+            raise ConfigurationError(f"the index was built with {SAMPLE_EMBEDDING_MODEL}")
         embedding_cost(SAMPLE_EMBEDDING_MODEL, 1, prices=EMBEDDING_PRICES)
         embed = make_embedding_func(
             client,
@@ -234,6 +270,7 @@ class SettingsServices:
             max_retries=settings.max_retries,
             timeout=settings.request_timeout_seconds,
             usage_log=self._usage_log,
+            strict=True,
         )
         masked = re.sub(INTERNAL_IDENTIFIER_PATTERN, MASK, question)
 
@@ -246,8 +283,8 @@ class SettingsServices:
             register_pinecone_adapter()
             prepare_neo4j_environment(settings)  # never leave LightRAG to guess a database
             rag = build_sample_lightrag(
-                workspace=SAMPLE_WORKSPACE,
-                working_dir=settings.lightrag_dir / SAMPLE_WORKSPACE,
+                workspace=selection.workspace,
+                working_dir=settings.lightrag_dir / selection.workspace,
                 embedding_func=embed,
                 llm_model_func=no_chat,
                 llm_model_name="retrieval-only",
@@ -255,9 +292,16 @@ class SettingsServices:
             await initialize_storages(rag, settings)
             try:
                 vector = [float(x) for x in (await embed.func([masked]))[0]]
-                return await retrieve_documents(
-                    rag.chunks_vdb, source, facts, masked, as_of, query_embedding=vector
+                found = await retrieve_documents(
+                    rag.chunks_vdb,
+                    source,
+                    facts,
+                    masked,
+                    as_of,
+                    query_embedding=vector,
+                    checkpoint=Checkpoint(settings.release),
                 )
+                return replace(found, scope=selection.scope)
             finally:
                 await rag.finalize_storages()
         except (ConfigurationError, BudgetError):
@@ -265,4 +309,4 @@ class SettingsServices:
         except GraphStorageError as error:  # a setup problem; the message carries no secret
             raise ConfigurationError(str(error)) from None
         except Exception as error:  # the live stores raise many types; report one, without detail
-            raise ToolFailureError("the sample index could not be queried") from error
+            raise ToolFailureError("the document index could not be queried") from error

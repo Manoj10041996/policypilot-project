@@ -87,7 +87,7 @@ def test_no_paid_or_live_object_is_built_without_permission(
     services = SettingsServices(load_settings(None))
     with pytest.raises(ModelAccessError):
         services.selector()
-    monkeypatch.setattr(services, "_sample", lambda: (None, []))
+    monkeypatch.setattr(services, "_index", lambda: (None, [], None))
     with pytest.raises(ModelAccessError):
         run_async(services.document_evidence("question", date(2024, 1, 1)))
 

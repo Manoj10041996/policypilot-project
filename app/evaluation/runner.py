@@ -18,11 +18,11 @@ from typing import Any, Final, Literal
 from pydantic import BaseModel, ConfigDict
 
 from app.agent.graph import UNUSABLE_SELECTION_MESSAGE
+from app.agent.index import SAMPLE_VERSIONS, select_index
 from app.agent.runtime import STEP_LIMIT_MESSAGE, TOOL_FAILURE_MESSAGE, answer_question
 from app.agent.services import (
     MAX_SELECTION_TOKENS,
     SAMPLE_EMBEDDING_MODEL,
-    SAMPLE_VERSIONS,
     ModelAccessError,
     Services,
 )
@@ -30,6 +30,7 @@ from app.core.config import ConfigurationError, Settings
 from app.evaluation.dataset import QuestionInput
 from app.evaluation.records import RunRecord, RunStatus, Usage
 from app.lifecycle.apply import STATE_FILE, state_dir
+from app.lifecycle.release_facts import served_versions
 from app.retrieval.openai_models import BudgetError, chat_cost, embedding_cost
 from app.schemas.query import AskRequest
 from app.storage.catalog import VersionCatalog
@@ -64,10 +65,22 @@ def release_number(checkpoint: str) -> int:
 
 
 def catalog_path(settings: Settings, checkpoint: str) -> Path:
-    release = release_number(checkpoint)
+    release = settings.release if checkpoint == "dev" else release_number(checkpoint)
     if release == 0:
         return settings.catalog_path
     return state_dir(settings.release_dir, release) / STATE_FILE
+
+
+def answer_scope(settings: Settings) -> tuple[Literal["sample", "full"], tuple[str, ...]]:
+    """What document answers can come from; "full" only if no indexable version is missing."""
+    if settings.document_index is None:
+        return "sample", SAMPLE_VERSIONS
+    keys = select_index(settings).keys
+    indexable: tuple[str, ...] = ()
+    catalog = catalog_path(settings, "dev")
+    if catalog.is_file():
+        indexable, _ = served_versions(catalog, include_provisional=True)
+    return ("full" if indexable and set(indexable) <= set(keys) else "sample"), keys
 
 
 def read_state(settings: Settings, checkpoint: str) -> CorpusState:
@@ -81,14 +94,13 @@ def read_state(settings: Settings, checkpoint: str) -> CorpusState:
                 None,
             )
             releases = tuple(release.release for release in catalog.releases())
-    # ``SettingsServices`` reads the baseline and the two-version sample index only. Change these
-    # two when full indexing and release-aware retrieval exist.
+    coverage, indexed = answer_scope(settings)
     return CorpusState(
         baseline_digest=digest,
         releases=releases,
-        answer_release=0,
-        coverage="sample",
-        indexed=SAMPLE_VERSIONS,
+        answer_release=settings.release,
+        coverage=coverage,
+        indexed=indexed,
     )
 
 

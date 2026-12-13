@@ -28,7 +28,8 @@ from pathlib import Path
 from typing import Any, Final
 
 import app
-from app.agent.services import SAMPLE_MANIFEST, SettingsServices
+from app.agent.index import SAMPLE_MANIFEST, select_index
+from app.agent.services import SettingsServices
 from app.core.config import ConfigurationError, Settings, load_settings
 from app.core.structured_logging import configure_logging
 from app.evaluation.dataset import Dataset, DatasetError, load_dataset
@@ -53,6 +54,7 @@ from app.evaluation.runner import (
     checkpoint_blockers,
     estimate_ceiling,
     read_state,
+    release_number,
     run_questions,
     select_ids,
 )
@@ -124,6 +126,8 @@ def _configuration(settings: Settings, *, allow_paid: bool) -> dict[str, Any]:
         "reference_commit": _git(settings.reference_root, "rev-parse", "HEAD"),
         "chat_model": settings.chat_model,
         "embedding_model": settings.embedding_model,
+        "document_index": settings.document_index,
+        "release": settings.release,
         "prompt_version": PROMPT_VERSION,
         "max_agent_steps": settings.max_agent_steps,
         "max_retries": settings.max_retries,
@@ -319,7 +323,9 @@ def _evaluate(args: argparse.Namespace, settings: Settings, split_path: Path) ->
         "selected_questions": len(selected),
         "state": state.model_dump(mode="json"),
         "catalog_sha256": _sha256(catalog_path(settings, args.checkpoint)),
-        "sample_index_manifest_sha256": _sha256(SAMPLE_MANIFEST),
+        "index_manifest_sha256": _sha256(
+            SAMPLE_MANIFEST if settings.document_index is None else select_index(settings).manifest
+        ),
         "configuration": configuration,
         "config_hash": _digest(configuration),
         "allow_paid": args.allow_paid,
@@ -382,7 +388,12 @@ def main(argv: Sequence[str] | None = None, *, split_path: Path = SPLIT_PATH) ->
         settings = load_settings()
         # Evaluation uses the versioned local regulations only, so runs are reproducible and a
         # run without --allow-paid makes no network call.
-        settings = settings.model_copy(update={"allow_live_regulation_apis": False})
+        update: dict[str, Any] = {"allow_live_regulation_apis": False}
+        checkpoint = getattr(args, "checkpoint", None)
+        if checkpoint not in (None, "dev"):
+            # the checkpoint names the state: never the one the environment happens to select
+            update["release"] = release_number(checkpoint)
+        settings = settings.model_copy(update=update)
         configure_logging(settings.log_level)
         return _evaluate(args, settings, split_path)
     except (

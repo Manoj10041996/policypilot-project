@@ -1,0 +1,101 @@
+# PolicyPilot architecture
+
+An assistant for disputes analysts at the fictional Harborline Bank: it answers from policy
+documents, regulations and the case database, for a stated date, with exact quotes, and refuses
+when the evidence is missing. It is a course project, not an authorised banking deployment.
+
+One Python application (modular monolith), four paths: ingestion, question answering, change
+processing and evaluation. The approved design diagram is `docs/policy-pilot-final.drawio.html`;
+this page describes what is **built**.
+
+```mermaid
+flowchart LR
+  subgraph Ingest
+    C[Corpus files] --> P[Parsers and restricted OCR] --> CAT[(SQLite version catalog)]
+    CAT --> CH[Structure-aware chunks] --> LR[LightRAG]
+    LR --> PC[(Pinecone: chunk, entity, relation vectors)]
+    LR --> NEO[(Neo4j graph)]
+  end
+  REL[Change releases] --> ST[(Release states)]
+  CAT --> ST
+  subgraph Ask
+    Q[Question] --> PLAN[Rules-based planner]
+    PLAN -->|case number| SQL[Read-only case database] --> DL[Deadline calculator]
+    PLAN -->|facts in the question| DL
+    PLAN -->|regulation section| REG[Dated local regulations]
+    PLAN -->|otherwise| RET[Vector search] --> ELIG[As-of eligibility filter]
+    ELIG --> SEL[Model selects passage ids] --> VAL[Validate and quote]
+  end
+  PC --> RET
+  CAT --> ELIG
+  ST --> ELIG
+```
+
+## Components
+
+| Path | What it does |
+|:--|:--|
+| `app/ingestion/` | Inventory and checksums, parsers (PDF, DOCX, HTML, email, XLSX, PPTX), restricted OCR, metadata reconciliation, version catalog, normalisation, chunking, resumable indexing |
+| `app/lifecycle/` | Facts per version and checkpoint, eligibility for a date, release application |
+| `app/storage/` | SQLite catalog, custom Pinecone `BaseVectorStorage` adapter for LightRAG, Neo4j setup |
+| `app/retrieval/` | Canonical-text candidate resolution, as-of filtering with bounded over-fetch |
+| `app/tools/` | Business-day calendar, deadline engine, guarded case SQL, regulation lookup |
+| `app/agent/` | LangGraph workflow: plan, gather, select, validate, answer |
+| `app/generation/` | Deterministic answer text, citations and refusals |
+| `app/api/`, `scripts/` | FastAPI (`/ask`, `/health`, `/health/ready`) and command line |
+| `app/evaluation/` | Runner, scorer, submission validator; production code never imports it |
+
+## Versions and dates
+
+- Identity is `(doc_id, version)`, never a file path. SHA-256 identifies content only.
+- Two independent clocks: the **checkpoint** (how much history is known: baseline, or after release
+  N) and **as_of** (when the rules must apply). Validity is half open, `[from, until)`.
+- A version reaches the model only if it is eligible on `as_of` at that checkpoint. Unknown,
+  blocked or colliding versions fail closed. A version resting on one source is marked provisional
+  in the answer.
+- Explicit `as_of` wins; a case question otherwise uses the case's notice date; anything else
+  uses today.
+- Baseline lifecycle result: 98 versions confirmed, 211 provisional, 27 unresolved, 2 blocked.
+
+## Answers and safety
+
+- The model only returns ids of offered passages. Code copies the quotes, so a quote cannot be
+  invented; a passage that looks like an instruction is withheld from the model.
+- Deadlines are computed by code from case facts or facts stated in the question, with periods
+  read from the verified regulation text in force on the date. Business days follow the bank's
+  procedure calendar (Federal Reserve holidays); because that is not verified as the institution's
+  operating calendar under 12 CFR 1005.2(d), compliance on it is reported as a bank-calendar result.
+- The case database is opened read only with an authorizer, allowed schema, row and time limits;
+  customer and staff personal fields have no place in the result types.
+- Paid calls need an explicit budget; each request reserves its worst case before it is sent.
+  Full-corpus and release indexing also need an approval bound to a plan hash.
+
+## Graph schema
+
+LightRAG's: one Neo4j label per workspace; nodes are extracted entities (`entity_id`,
+`entity_type`, `description`, `source_id` listing supporting chunks); relationships carry
+`description`, `keywords`, `weight` and `source_id`. Graph text is never shown to the answer model.
+
+## API and deployment
+
+`docker compose up -d --build --wait backend` starts Neo4j and the API (loopback, read-only
+filesystem, non-root, reference data mounted read only). Pinecone and the model provider are
+external. **There is no authentication or authorisation**: it must stay on loopback. A real
+deployment would need authenticated users, per-role access to case data, TLS and rate limits.
+
+## Tried and dropped, or restricted
+
+- PyMuPDF was replaced by pdfplumber for text PDFs.
+- OCR of the 7 scanned PDFs missed its accuracy targets; its text may only help locate evidence.
+- Embedding comparison (development split): large and small models were within noise; 3-large at
+  1024 dimensions was kept as an engineering choice, not a measured win. Held-out Recall@10 0.667
+  (n = 30, 95% interval 0.50 to 0.83), embeddings only.
+
+## Known gaps
+
+- Full-corpus indexing has not been run; document answers currently come from the two-version
+  `CPS-SOP-211` sample.
+- Graph retrieval and the conflict resolver in `app/retrieval/` are not used by the agent, which
+  has a simpler conflict check. No authority-rule table.
+- Counting or summing across cases is not supported.
+- The planner is rules based; unusual phrasing can take the document route.

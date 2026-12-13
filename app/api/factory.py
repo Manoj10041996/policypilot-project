@@ -1,7 +1,8 @@
 """Application factory and request logging.
 
 ``create_app`` takes validated settings, so tests can build an app without reading ``.env``.
-It creates no external-service clients.
+It creates no external-service clients: those are made, if at all, when a question first needs
+them.
 """
 
 import logging
@@ -14,6 +15,8 @@ from fastapi import FastAPI, Request, Response
 from fastapi.telemetry import TelemetryConfig
 
 from app import __version__
+from app.agent.services import Services
+from app.api import ask, readiness
 from app.api.health import router as health_router
 from app.core.config import Settings
 from app.core.structured_logging import configure_logging
@@ -35,11 +38,13 @@ TELEMETRY_OFF: Final[TelemetryConfig] = {
 logger = logging.getLogger(__name__)
 
 
-def create_app(settings: Settings) -> FastAPI:
+def create_app(settings: Settings, *, services: Services | None = None) -> FastAPI:
     configure_logging(settings.log_level)
     app = FastAPI(title="PolicyPilot", version=__version__, telemetry=TELEMETRY_OFF)
     app.state.settings = settings
     app.include_router(health_router)
+    app.include_router(readiness.router)
+    ask.install(app, services)
     app.middleware("http")(log_request)
     return app
 

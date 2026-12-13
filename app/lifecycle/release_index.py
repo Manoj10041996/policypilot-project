@@ -21,6 +21,7 @@ from app.ingestion.chunking import ChunkConfig
 from app.ingestion.models import ParsedDocument
 from app.ingestion.sample_indexing import (
     IndexingNeedsAttentionError,
+    ManifestEntry,
     build_plan,
     index_version,
     load_manifest,
@@ -82,48 +83,60 @@ class LightRagIndex:
         await index_version(self.rag, plan, self._manifest, self._manifest_path, retry_failed=True)
 
     async def remove(self, version_key: str) -> bool:
-        """Delete a version's chunks, vectors and graph contributions; False if it was absent.
+        return await remove_version(self.rag, version_key, self._manifest, self._manifest_path)
 
-        The extraction cache is keyed by text, not by version, so it is purged chunk by chunk:
-        entries go for every chunk text that no other indexed version also has.
-        """
-        status = await self.rag.doc_status.get_by_id(version_key)
-        if status is None:
-            return False
-        stale = await self._unshared_cache_ids(version_key, status)
-        result = await self.rag.adelete_by_doc_id(version_key, delete_llm_cache=False)
-        if result.status != "success":
-            raise IndexingNeedsAttentionError(
-                f"{version_key}: LightRAG did not delete it ({result.status})"
-            )
-        if stale:
-            await self.rag.llm_response_cache.delete(stale)
-            await self.rag.llm_response_cache.index_done_callback()
-        self._manifest.pop(version_key, None)
-        save_manifest(self._manifest_path, self._manifest)
-        return True
 
-    async def _chunk_rows(self, status: Any) -> list[Any]:
-        rows = await self.rag.text_chunks.get_by_ids(list(status.get("chunks_list") or []))
-        return [row for row in rows if row]
+async def remove_version(
+    rag: Any, version_key: str, manifest: dict[str, ManifestEntry], manifest_path: Path
+) -> bool:
+    """Delete a version's chunks, vectors and graph contributions; False if it was absent.
 
-    async def _unshared_cache_ids(self, version_key: str, status: Any) -> list[str]:
-        """Cache entries of this version's chunks whose text no other indexed version has."""
-        kept_texts: set[str] = set()
-        for other in self._manifest:
-            if other == version_key:
-                continue
-            row = await self.rag.doc_status.get_by_id(other)
-            if row is not None:
-                kept_texts.update(chunk["content"] for chunk in await self._chunk_rows(row))
-        return sorted(
-            {
-                cache_id
-                for chunk in await self._chunk_rows(status)
-                if chunk["content"] not in kept_texts
-                for cache_id in chunk.get("llm_cache_list") or []
-            }
+    The extraction cache is keyed by text, not by version, so it is purged chunk by chunk:
+    entries go for every chunk text that no other indexed version also has.
+    """
+    status = await rag.doc_status.get_by_id(version_key)
+    if status is None:
+        if manifest.pop(version_key, None) is not None:  # a run stopped after the deletion
+            save_manifest(manifest_path, manifest)
+        return False
+    stale = await _unshared_cache_ids(rag, version_key, status, manifest)
+    result = await rag.adelete_by_doc_id(version_key, delete_llm_cache=False)
+    if result.status != "success":
+        raise IndexingNeedsAttentionError(
+            f"{version_key}: LightRAG did not delete it ({result.status})"
         )
+    if stale:
+        await rag.llm_response_cache.delete(stale)
+        await rag.llm_response_cache.index_done_callback()
+    manifest.pop(version_key, None)
+    save_manifest(manifest_path, manifest)
+    return True
+
+
+async def _chunk_rows(rag: Any, status: Any) -> list[Any]:
+    rows = await rag.text_chunks.get_by_ids(list(status.get("chunks_list") or []))
+    return [row for row in rows if row]
+
+
+async def _unshared_cache_ids(
+    rag: Any, version_key: str, status: Any, manifest: dict[str, ManifestEntry]
+) -> list[str]:
+    """Cache entries of this version's chunks whose text no other indexed version has."""
+    kept_texts: set[str] = set()
+    for other in manifest:
+        if other == version_key:
+            continue
+        row = await rag.doc_status.get_by_id(other)
+        if row is not None:
+            kept_texts.update(chunk["content"] for chunk in await _chunk_rows(rag, row))
+    return sorted(
+        {
+            cache_id
+            for chunk in await _chunk_rows(rag, status)
+            if chunk["content"] not in kept_texts
+            for cache_id in chunk.get("llm_cache_list") or []
+        }
+    )
 
 
 IndexOpener = Callable[[Path], AbstractAsyncContextManager[LightRagIndex]]

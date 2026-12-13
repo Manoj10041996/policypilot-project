@@ -334,6 +334,20 @@ again after a budget stop or an interruption; versions that failed for another r
 - **Workspaces:** sample (`task19...`) and smoke-test names are refused, as is a workspace that
   already holds other data.
 
+To answer from a finished index, set `POLICYPILOT_DOCUMENT_INDEX=corpusv1` (unset: the
+two-version sample). Only versions recorded as `processed` are searched.
+
+**After a release** has been applied (see Change releases), bring the same workspace up to it.
+Index the baseline first and capture its evaluation, because deletions remove evidence from the
+index:
+
+```powershell
+uv run --locked python -m scripts.ingest @options --release 1 --dry-run    # lists additions and removals
+uv run --locked python -m scripts.ingest @options --release 1 --execute --approve-plan <plan_hash>
+```
+
+Then set `POLICYPILOT_RELEASE=1` to answer from that state (0 is the baseline).
+
 ### Text normalization and fingerprints
 
 The extracted text is the authoritative evidence: retrieval, embeddings and citations use it
@@ -366,15 +380,57 @@ image. `scripts.ocr_accuracy` compares transcripts with the reference transcript
 current results fail several of them (see `docs/TASK_09B_OCR.md`). Transcripts, references,
 page images and reports stay under the Git-ignored `artifacts/`.
 
-## API (health check only)
+## API
 
 ```powershell
 uv run --locked uvicorn app.main:app      # serves http://127.0.0.1:8000
 ```
 
 `GET /health` returns `{"status":"ok","version":"0.1.0"}` with an `X-Request-ID` header. It is a
-liveness check only and contacts no external service. Application logs are JSON lines on stderr
+liveness check only and contacts no external service.
+
+`GET /health/ready` checks, without creating anything or calling a hosted service, that the case
+database, calendar and catalog can be used (`503` otherwise), and reports the document index and
+graph store.
+
+`POST /ask` takes `{"question": "...", "as_of": "YYYY-MM-DD", "case_id": "HL-..."}` (only
+`question` is required) and returns the same response as `scripts.ask`:
+
+```powershell
+Invoke-RestMethod -Method Post http://127.0.0.1:8000/ask -ContentType application/json `
+  -Body '{"question":"When was provisional credit due for HL-2025-002252, and was it met?"}'
+```
+
+A refusal is a `200` with `"refused": true`. Errors have one shape, `{"error", "detail",
+"fields"}`: `422 invalid_request` (field names only; the input is never echoed), `503
+paid_calls_disabled`, `budget_exhausted` or `not_configured`, and `500 internal_error`. Paid model
+calls need `POLICYPILOT_API_ALLOW_PAID=true` on the server, `OPENAI_API_KEY` and a budget. The
+server keeps its own ledger (`artifacts/api/usage.jsonl`), so the budget also counts what was
+spent before a restart; if a crash leaves a torn last line, paid questions fail until it is
+repaired. There is **no authentication**: keep it on loopback. The interactive schema is at `/docs`. Application logs are JSON lines on stderr
 with allowlisted fields only. Stop the server with Ctrl+C.
+
+## Run in Docker
+
+```powershell
+docker compose up -d --build --wait backend     # starts Neo4j and the API on 127.0.0.1:8000
+curl.exe http://127.0.0.1:8000/health/ready
+docker compose logs --tail=100 backend
+docker compose stop backend                     # never `down -v`: that deletes the graph
+```
+
+The image holds code and locked dependencies only; `p1-policypilot/` is mounted read only and
+`artifacts/` holds ledgers and indexes. Credentials come from `.env` at run time. Build the
+version catalog first (`scripts.build_catalog`), or the server reports `not_ready`.
+
+## Check the submission
+
+```powershell
+uv run --locked python -m scripts.verify_submission              # --release 3 for that state
+```
+
+It checks the files in `submission/`, one prediction per public question, and that every quote is
+in the cited version word for word. It does not check that answers are right.
 
 ## Continuous integration
 

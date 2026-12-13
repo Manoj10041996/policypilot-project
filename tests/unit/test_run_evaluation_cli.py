@@ -122,7 +122,7 @@ def test_a_selected_type_that_runs_completely_exits_zero(
     ("arguments", "message"),
     [
         (("--checkpoint", "baseline"), "full corpus"),
-        (("--checkpoint", "release_1"), "release 1"),
+        (("--checkpoint", "release_1"), "releases [], not [1]"),
         (("--checkpoint", "baseline", "--limit", "1"), "official"),
         (("--checkpoint", "dev", "--qtype", "nonsense"), "unknown question type"),
     ],

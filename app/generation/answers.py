@@ -29,6 +29,7 @@ from app.tools.deadline_models import (
 )
 from app.tools.prompt_boundary import PromptCaseFacts
 from app.tools.regulations import RegulationEvidence
+from app.tools.scenario_deadlines import ScenarioResult
 
 # Room for quotes and lines; the closing notes fit in the rest of the response's 8000.
 MAX_ANSWER_CHARS: Final = 6000
@@ -260,6 +261,38 @@ def deadline_answer(
         resolved,
         tool_evidence=tuple(tools),
         reg_refs=tuple(dict.fromkeys(i.reg_ref for i in items)),
+    )
+
+
+def scenario_answer(
+    result: ScenarioResult, resolved: ResolvedAsOf, evidence: RegulationEvidence | None
+) -> AnswerResponse:
+    """A calculation over the question's own facts, with the governing text when it applies."""
+    lines = [*result.findings, f"Rules in force on {resolved.as_of}."]
+    tools = [_tool(ToolName.DEADLINE_CALCULATOR, " ".join(result.findings)[:1000])]
+    notes = list(result.notes)
+    if result.obligations:
+        paragraphs: tuple[EvidenceSpan, ...] = ()
+        complete = False
+        if evidence is not None:
+            paragraphs, complete = rule_paragraphs(evidence, result.obligations, result.derived)
+        if evidence is not None and paragraphs:
+            quoted = [f"Governing text: {_regulation_heading(evidence)}"]
+            for paragraph in paragraphs:
+                quote = f"“{paragraph.text}”"
+                if sum(map(len, lines + quoted)) + len(quote) > MAX_ANSWER_CHARS:
+                    complete = False  # a quote is shown whole or not at all
+                    break
+                quoted.append(quote)
+            lines += ["", *quoted]
+            tools.append(_regulation_tool(evidence))
+        if not complete:
+            notes.append("Some of the governing text could not be quoted.")
+    return _answered(
+        "\n".join([*lines, "", "Notes:", *(f"- {note}" for note in notes)]),
+        resolved,
+        tool_evidence=tuple(tools),
+        reg_refs=result.reg_refs,
     )
 
 

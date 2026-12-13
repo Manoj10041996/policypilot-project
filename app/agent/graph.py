@@ -1,6 +1,6 @@
 """The LangGraph workflow: plan, gather evidence, select, validate and answer.
 
-    plan -> refuse | case | deadline                      (no model)
+    plan -> refuse | case | deadline | calculation        (no model)
     plan -> regulation | documents -> select -> validate  (the model returns span ids)
 
 The route is fixed by the plan before anything is read. The only loop is ``select`` retrying an
@@ -24,6 +24,7 @@ from app.generation.answers import (
     no_answer,
     quoted_answer,
     refusal,
+    scenario_answer,
 )
 from app.generation.rule_quotes import SECTIONS
 from app.generation.selection import MalformedSelectionError, parse_selection
@@ -43,6 +44,7 @@ from app.schemas.query import AskRequest
 from app.tools.deadlines import assess_case_deadlines
 from app.tools.prompt_boundary import case_prompt_view
 from app.tools.regulations import RegulationEvidence
+from app.tools.scenario_deadlines import ScenarioRefusal, assess_scenario
 
 UNUSABLE_SELECTION_MESSAGE: Final = (
     "The model did not return a usable choice of evidence, so nothing is shown."
@@ -58,6 +60,7 @@ class State(TypedDict, total=False):
     regulations: tuple[RegulationEvidence, ...]
     source: CanonicalSource | None
     left_out: LeftOut
+    scope: str
     attempts: int
     selected: tuple[str, ...] | None
     response: AnswerResponse
@@ -136,6 +139,25 @@ def build_graph(services: Services, today: date) -> Any:
             )
         }
 
+    async def calculation(state: State) -> State:
+        scenario = state["plan"].scenario
+        assert scenario is not None
+        resolved = dated(state["request"], today)
+        result = assess_scenario(
+            scenario, resolved.as_of, calendar=services.calendar(), rules=services.rules()
+        )
+        if isinstance(result, ScenarioRefusal):
+            return {"response": refusal(RefusalReason.MISSING_EVIDENCE, result.message, resolved)}
+        evidence = None
+        if result.provenance is not None:
+            found = services.local_regulations().lookup(
+                *SECTIONS["REG_Z" if scenario.credit_card else "REG_E"], resolved.as_of
+            )
+            # Quote only the very version the periods were read from.
+            if isinstance(found, RegulationEvidence) and found.sha256 == result.provenance.sha256:
+                evidence = found
+        return {"response": scenario_answer(result, resolved, evidence)}
+
     def offer(state: State, spans: tuple[EvidenceSpan, ...]) -> State:
         eligible = tuple(s for s in spans if not looks_like_instruction(s.text))
         offered, omitted = bound_spans(eligible)
@@ -149,8 +171,8 @@ def build_graph(services: Services, today: date) -> Any:
         if not offered:
             update["response"] = no_answer(
                 RefusalReason.NOT_COVERED,
-                "No evidence eligible on that date covers this question. Document answers are "
-                "currently limited to the CPS-SOP-211 procedure.",
+                "No evidence eligible on that date covers this question. "
+                f"{state.get('scope', 'Only verified regulation sections were searched.')}",
                 state["resolved"],
                 left_out,
             )
@@ -193,7 +215,13 @@ def build_graph(services: Services, today: date) -> Any:
             "resolved": resolved,
             "regulations": (),
             "source": evidence.source,
-            **offer({"resolved": resolved}, document_spans(evidence.context, evidence.source)),
+            **offer(
+                {
+                    "resolved": resolved,
+                    "scope": f"Document answers are currently limited to {evidence.scope}.",
+                },
+                document_spans(evidence.context, evidence.source),
+            ),
         }
 
     async def select(state: State) -> State:
@@ -257,6 +285,7 @@ def build_graph(services: Services, today: date) -> Any:
         Route.REFUSE.value: refuse,
         Route.CASE.value: case,
         Route.DEADLINE.value: deadline,
+        Route.CALCULATION.value: calculation,
         Route.REGULATION.value: regulation,
         Route.DOCUMENT.value: documents,
         "select": select,
@@ -266,7 +295,7 @@ def build_graph(services: Services, today: date) -> Any:
         graph.add_node(name, node)
     graph.add_edge(START, "plan")
     graph.add_conditional_edges("plan", route, [r.value for r in Route])
-    for name in (Route.REFUSE, Route.CASE, Route.DEADLINE):
+    for name in (Route.REFUSE, Route.CASE, Route.DEADLINE, Route.CALCULATION):
         graph.add_edge(name.value, END)
     for name in (Route.REGULATION, Route.DOCUMENT):
         graph.add_conditional_edges(name.value, after_gather, ["select", END])

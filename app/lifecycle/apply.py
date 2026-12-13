@@ -32,6 +32,7 @@ from app.ingestion.models import ParsedDocument
 from app.ingestion.parsers import parse_document
 from app.ingestion.parsers.base import DocumentParseError
 from app.ingestion.sample_indexing import JournalEvent, append_journal, repair_journal
+from app.lifecycle.release_facts import has_copy
 from app.lifecycle.release_index import IndexOpener
 from app.lifecycle.releases import (
     Release,
@@ -44,7 +45,6 @@ from app.storage.catalog import VersionCatalog
 from app.storage.catalog_models import (
     AppliedRelease,
     CatalogField,
-    CloseReason,
     Confirmation,
     EventKind,
     FieldValue,
@@ -278,12 +278,7 @@ def _index_changes(
         key = result.version_key
         if result.action != ReleaseAction.DELETE.value or key is None or key in stale:
             continue
-        stored = catalog.version(key)
-        assert stored is not None
-        if not any(
-            m.close_reason is not CloseReason.REMOVED_FROM_PATH and m.text_id == stored.text_id
-            for m in catalog.mappings_for(key)
-        ):
+        if not has_copy(catalog, key):
             stale.append(key)
     additions: dict[str, ParsedDocument] = {}
     for result in events:

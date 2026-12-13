@@ -3,3 +3,10 @@
 !pyproject.toml
 !uv.lock
 !.python-version
+!README.md
+!app/
+!app/**
+!scripts/
+!scripts/**
+**/__pycache__
+**/*.pyc

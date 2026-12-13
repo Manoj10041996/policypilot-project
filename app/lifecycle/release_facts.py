@@ -7,6 +7,9 @@ be later than the release itself. Baseline facts are the corpus-wide derivation 
 on top and never change how the baseline facts are derived.
 """
 
+from pathlib import Path
+
+from app.ingestion.catalog_build import select_versions
 from app.lifecycle.baseline import derive_baseline_facts, read_baseline_inventory
 from app.lifecycle.facts import (
     BASELINE,
@@ -24,13 +27,40 @@ from app.lifecycle.facts import (
 )
 from app.lifecycle.releases import ReleaseAction, ReleaseEvent
 from app.storage.catalog import VersionCatalog
-from app.storage.catalog_models import StoredReleaseEvent
+from app.storage.catalog_models import CloseReason, StoredReleaseEvent
 
 
 def state_checkpoint(catalog: VersionCatalog) -> Checkpoint:
     """How much history a catalog holds: the baseline, or the last applied release."""
     releases = catalog.releases()
     return Checkpoint.after_release(releases[-1].release) if releases else BASELINE
+
+
+def has_copy(catalog: VersionCatalog, key: str) -> bool:
+    """Whether any location still holds (or last held) the version's own content."""
+    stored = catalog.version(key)
+    assert stored is not None
+    return any(
+        m.close_reason is not CloseReason.REMOVED_FROM_PATH and m.text_id == stored.text_id
+        for m in catalog.mappings_for(key)
+    )
+
+
+def served_versions(
+    catalog_path: Path, *, include_provisional: bool
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(to serve, deleted)`` for a catalog: the indexable versions a state may answer from,
+    and every version a release has deleted, which must not stay in a serving index."""
+    selected = select_versions(catalog_path, include_provisional=include_provisional)
+    with VersionCatalog.open(catalog_path) as catalog:
+        deleted = {
+            row.version_key
+            for row in (catalog.release_events() if catalog.releases() else ())
+            if row.version_key is not None
+            and ReleaseEvent.model_validate_json(row.event_json).action is ReleaseAction.DELETE
+            and not has_copy(catalog, row.version_key)
+        }
+    return tuple(key for key in selected if key not in deleted), tuple(sorted(deleted))
 
 
 def state_facts(catalog: VersionCatalog) -> tuple[LifecycleFact, ...]:

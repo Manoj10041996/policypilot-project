@@ -74,3 +74,27 @@ def test_aggregates_and_several_cases_are_not_supported_yet(question: str) -> No
 
 def test_a_question_and_a_request_naming_different_cases_are_refused() -> None:
     assert plan("Is HL-2022-000002 late?", case_id=CASE).route is Route.REFUSE
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "In the wire-recall audit sample, how many cases were missing a signed form?",
+        "According to the quarterly QA report, how many disputes breached the target?",
+        "How many claims did the sampling review find without a narrative?",
+    ],
+)
+def test_counts_reported_by_a_document_are_read_from_the_document(question: str) -> None:
+    assert plan(question).route is Route.DOCUMENT
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How many open Regulation E cases are there?",
+        "What is the total amount of disputed claims?",
+    ],
+)
+def test_counts_over_the_case_database_are_still_not_supported(question: str) -> None:
+    planned = plan(question)
+    assert (planned.route, planned.refusal_reason) == (Route.REFUSE, RefusalReason.NOT_COVERED)

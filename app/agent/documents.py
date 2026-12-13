@@ -11,7 +11,7 @@ from datetime import date
 from typing import Final
 
 from app.lifecycle.eligibility import evaluate
-from app.lifecycle.facts import BASELINE, LifecycleFact
+from app.lifecycle.facts import BASELINE, Checkpoint, LifecycleFact
 from app.retrieval.canonical import CanonicalSource
 from app.retrieval.eligible import (
     AnswerContext,
@@ -30,6 +30,7 @@ LIMITS: Final = OverfetchLimits(max_fetch=50)
 class DocumentEvidence:
     context: AnswerContext
     source: CanonicalSource
+    scope: str = "the indexed documents"  # what could have been searched
 
 
 async def retrieve_documents(
@@ -40,8 +41,9 @@ async def retrieve_documents(
     as_of: date,
     *,
     query_embedding: list[float] | None = None,
+    checkpoint: Checkpoint = BASELINE,
 ) -> DocumentEvidence:
-    decisions = evaluate(facts, BASELINE, as_of)
+    decisions = evaluate(facts, checkpoint, as_of)
 
     async def fetch(size: int) -> RetrievalResult:
         return await retrieve_vector_candidates(
@@ -49,7 +51,7 @@ async def retrieve_documents(
         )
 
     found = await retrieve_eligible(
-        fetch, decisions, as_of, checkpoint=BASELINE, k=TOP_K, limits=LIMITS
+        fetch, decisions, as_of, checkpoint=checkpoint, k=TOP_K, limits=LIMITS
     )
-    context = build_answer_context(found.eligible, decisions, as_of, checkpoint=BASELINE)
+    context = build_answer_context(found.eligible, decisions, as_of, checkpoint=checkpoint)
     return DocumentEvidence(context, source)

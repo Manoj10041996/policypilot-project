@@ -15,11 +15,13 @@ from pydantic import BaseModel, ConfigDict
 from app.schemas.answer import RefusalReason
 from app.schemas.common import CaseId
 from app.schemas.query import AskRequest
+from app.tools.scenario_deadlines import Scenario, parse_scenario
 
 
 class Route(StrEnum):
     DEADLINE = "deadline"  # case facts, deadline calculator and the governing regulation text
     CASE = "case"  # typed case facts
+    CALCULATION = "calculation"  # deadline calculator over facts stated in the question
     REGULATION = "regulation"  # a dated regulation section
     DOCUMENT = "document"  # eligible chunks of the sample index
     REFUSE = "refuse"
@@ -30,6 +32,7 @@ class QueryPlan(BaseModel):
 
     route: Route
     case_id: CaseId | None = None
+    scenario: Scenario | None = None
     sections: tuple[tuple[str, str], ...] = ()  # (regulation, section)
     refusal_reason: RefusalReason | None = None
     message: str = ""
@@ -59,8 +62,15 @@ _AGGREGATE: Final = re.compile(
     r"|\b(?:total|average|sum)\b(?: \w+){0,3} (?:cases|claims|disputes)\b",
     re.IGNORECASE,
 )
+# A count stated by a report or a sample is a fact of that document, not a database query.
+_REPORTED: Final = re.compile(
+    r"\b(?:sample[ds]?|sampling|report(?:ed)? (?:find|found|say|show)\w*|QA report|audit|"
+    r"findings|study)\b",
+    re.IGNORECASE,
+)
 _DEADLINE: Final = re.compile(
-    r"\b(?:deadlines?|due|by when|timely|on time|late|overdue|how long|time limits?|met|missed|"
+    r"\b(?:deadlines?|due|by when|by what date|timely|on time|late|overdue|how long|time limits?|"
+    r"met|missed|"
     r"how many (?:business |calendar )?days|compli\w+|when (?:is|must|does|should))\b",
     re.IGNORECASE,
 )
@@ -89,7 +99,7 @@ def plan_question(request: AskRequest) -> QueryPlan:
         return _refuse(
             RefusalReason.OUT_OF_SCOPE, "Customer and staff personal data is not available here."
         )
-    if _AGGREGATE.search(question):
+    if _AGGREGATE.search(question) and not _REPORTED.search(question):
         return _refuse(
             RefusalReason.NOT_COVERED,
             "Counting or summing across cases is not supported yet. Ask about one case number.",
@@ -102,6 +112,9 @@ def plan_question(request: AskRequest) -> QueryPlan:
     if cases:
         route = Route.DEADLINE if _DEADLINE.search(question) else Route.CASE
         return QueryPlan(route=route, case_id=cases.pop())
+    scenario = parse_scenario(question)
+    if scenario is not None:
+        return QueryPlan(route=Route.CALCULATION, scenario=scenario)
     sections = tuple(
         dict.fromkeys(
             (_REGULATION_BY_PART[part], f"{part}.{number}")
