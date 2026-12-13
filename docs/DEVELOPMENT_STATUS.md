@@ -1,6 +1,8 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-12 (Phase 6 — agent and answers, first slice: merged into `main`; one live
+Last verified: 2026-12-12 (Phase 7 — change releases, offline: merged into `main` as `076d547`,
+pushed; CI run 49072743788 success; `scripts.ask` does not read release states yet; see Phase 7
+below. Previous: Phase 6 — agent and answers, first slice: merged into `main`; one live
 smoke test of each model route passed from `2a4e95d`; see Phase 6 below. Previous: baseline lifecycle pilot, **CPS-SOP-211 v1/v2 only**: commit
 `07db1d2` on `feat/baseline-lifecycle`, `--no-ff` merge `47c4490`; offline and post-merge checks
 passed; its real-corpus test **skips in CI**; see the pilot entry below. Previous: Phase 5 — deterministic tools, offline: **completed**; commits
@@ -1175,7 +1177,7 @@ with nothing saying a step had been left out.
 runs; aggregate database questions; bank targets combined with legal limits; authority resolution;
 graph retrieval; the API endpoint.
 
-### Phase 7 — Change releases (branch `feat/change-releases`; three local commits, approved by the user; not merged or pushed)
+### Phase 7 — Change releases (commits `35bbce0`, `a167795`, `12bdca7` on `feat/change-releases`, `--no-ff` merge `076d547`; pushed, CI run 49072743788 success)
 
 Scope approved by the user: staged states with atomic publication, offline and local indexes only,
 no paid or live call, and three defaults (D166, D167, D168). Decisions D164–D170.
@@ -1193,7 +1195,7 @@ no paid or live call, and three defaults (D166, D167, D168). Decisions D164–D1
 4. **Not done:** a production (Pinecone/Neo4j) index of release content; Neo4j lineage edges
    (`RETIRED_BY`, `CHANGES_RULE`, `supersedes`) for releases; `scripts.ask`, the API and evaluation
    reading a release state; `submission/changes_applied.md`; the CLAUDE.md section 9 starter-state
-   text; merge, push.
+   text.
 
 ## 4. Decisions
 
@@ -2016,7 +2018,7 @@ startup code and a fake server. Not run against a real server or with any paid c
 | Skips | 9 API tests (Windows socket guard), 1 tokenizer vocabulary absent, 1 symlink not permitted |
 | Scratch replay with offline indexes | 329 → 331 → 333 → 334 versions; no earlier chunk changed; replay `unchanged`; official catalog, Task 19 manifest and `artifacts/lightrag` hashes unchanged |
 | Scratch-only made-up DELETE of the memo | its 5 chunks and their 5 cache entries purged; `release_3` untouched |
-| Not run | live and `ocr` tests, Linux CI, focused evaluations (no runner), any paid call |
+| Not run (at that time) | live and `ocr` tests, Linux CI, focused evaluations (no runner), any paid call |
 
 Each commit was validated on its own tree with format, lint, strict types and the whole offline
 selection (in groups):
@@ -2034,6 +2036,22 @@ now purged chunk by chunk. (b) The offline index started LightRAG stores outside
 (c) A version delivered again after a DELETE was not re-indexed, and a repeat delivery could add a
 supersession or revive a deleted version.
 
+### Phase 7 post-merge verification, push and CI (2026-12-12)
+
+| Check | Result |
+|:--|:--|
+| Merge `076d547` (parents `6edc69d`, `12bdca7`) | contains all three feature commits; tree identical to the branch tip |
+| On `main`: format, lint, strict types | pass |
+| On `main`: unit and regression tests | 2581 passed, 2 skipped, 0 failed; integration tests not repeated (identical code) |
+| Release tests with empty tokenizer caches | 104 passed; nothing downloaded |
+| Official catalog, Task 19 manifest, `artifacts/lightrag` | hashes unchanged |
+| Push | normal push `6edc69d..076d547` |
+| CI run [49072743788](https://github.com/Manoj10041996/policypilot-project/actions/runs/49072743788) on `076d547` (Ubuntu) | **success**, first attempt: 2591 passed, 101 skipped, 23 deselected; format, lint, types pass |
+| pages-build-deployment run 49072742449 | success |
+
+The CI skips include every test that needs the reference corpus, so the three-release replay on real
+data is verified locally only.
+
 ## 6. Pending work
 
 | Item | When |
@@ -2042,14 +2060,14 @@ supersession or revive a deleted version.
 | User review of the 29 OCR reference transcriptions (`artifacts/ocr_reference/pages/`); only reviewed references can make OCR spans `source_verified` | User |
 | Identity collisions DOP-210@v2 and DOP-211@v2 (edited legacy copies) and the unresolved records (20 emails without a version, XLS-ESC v4 ID conflict, Approval Authority Matrix with two registry rows) need a user or authority decision, or release semantics | User / later tasks |
 | Baseline lifecycle derivation: turn catalog evidence into lifecycle facts (starts, established open ends, supersession only where established) and decide the 65 registry-`superseded` versions with evidence, not status labels | Parsing/catalog — needs a plan and approval |
-| Lifecycle integration: release events → facts (change feed processor), persisted eligibility in SQLite (schema migration), retrieval filter | Releases / indexing / retrieval |
-| Change-release reconciliation: validate each event (schema, path, payload SHA-256), apply in folder then line order with a durable `event_id` journal; reconcile event metadata with the catalog and document text; resolve the DOC-less DELETE to its source location; reassess the DOP-210@v2 and DOP-211@v2 collisions and the unresolved identities with evidence | Releases — needs a plan and approval |
+| Lifecycle integration: persisted eligibility in SQLite (schema migration), and reading a release state from the retrieval filter, `scripts.ask`, the API and evaluation (release events already become facts, Phase 7) | Releases / retrieval — needs a plan and approval |
+| Change-release follow-ups: a production index of release content (paid; needs a budget, and merged entity summaries must not keep deleted text); `submission/changes_applied.md`; the `DOP-210@v2` collision and unresolved identities. `DOP-211@v2` stays blocked by decision (D167) | Releases — needs a plan and approval |
 | Authority resolution: the rule table (`[rule_from, rule_to)`, scope, correction history), precedence by authority, scope, effective dates and explicit overrides (never recency alone), and conflict detection; replaces the provisional prefix tiers (D68) | Conflict / answers — needs a plan and approval |
 | Task 11 — normalize canonical text and fingerprint content (Task 09 done; plan to be revisited for the whole corpus, including OCR eligibility per D57, and approved before implementation) | Parsing/catalog — awaiting plan approval |
 | Task 12 — scope unresolved until the original roadmap is reconciled with these task numbers (user decision 2026-12-09). Do not repeat Task 10 (metadata extraction and registry reconciliation, done); an untracked `plan-review/` note maps roadmap prompt 12 to that work | Awaiting roadmap reconciliation |
 | `.claude/settings.json`, `.claude/hooks/check_command.py`, `.claude/rules/frontend.md` (`ingestion.md` supplied 2026-12-07; `evaluation.md` committed with `27e16dd`) | When supplied by the user |
 | Private Pinecone delete-LSN diagnostic (`tests/integration/test_pinecone_delete_lsn_diagnostic.py`): deferred and unapproved; its gate `POLICYPILOT_PINECONE_DELETE_LSN_DIAGNOSTIC` must be renamed (the strict settings loader rejects unknown `POLICYPILOT_*` names) before it can run | Only if the delete-LSN design question is reopened |
-| `RETIRED_BY`/`CHANGES_RULE` lineage edges (need release events) | Releases — needs a plan and approval |
+| `RETIRED_BY`/`CHANGES_RULE` lineage edges, and `supersedes` edges for released versions, in Neo4j (the release events now exist) | Releases — needs a plan and approval |
 | **Task 20 follow-ups:** full-corpus `--all --execute` wiring (production workspace, its own ledger, `--approve-plan` check against a fresh dry run), after Task 11 and a separate budget approval above the $1.00 cap; the decision whether the 111 provisional versions (524 chunks) are indexed; a Linux-container run of the Task 20 tests | Indexing — needs a plan and approval |
 | **Task 21 follow-ups:** wiring retrieval to real lifecycle facts (baseline derivation, then releases); claim and override extraction from candidate chunks (agent task); a rule table for rule-level effective dates (item 43); a live retrieval check against the Task 19 sample workspace (two query embeddings, needs approval); a validated extraction step that produces trusted claims and overrides (D139); temporal retrieval evaluation probes for graph paths supported only by ineligible versions (item 60) | Retrieval/agent — needs a plan and approval |
 | Bulk real-corpus indexing into LightRAG with the production stores (Neo4j graph, Pinecone vectors); the future ingestion implementation must use `ainsert_custom_chunks` for document-version identities (D111) and keep `delete_llm_cache=False` unless no surviving version shares the deleted version's exact text (D112) | Indexing — needs a plan and approval; depends on Task 11. A two-version sample exists (Task 19); a changed generation configuration needs a fresh workspace (D122) |
@@ -2177,9 +2195,10 @@ supersession or revive a deleted version.
     (Task 13 item 5) but not implemented; the append-only triggers do not stop a deliberate
     `DROP TABLE`.
 
-40. Task 14 eligibility is not yet connected to anything: no baseline facts are derived from
-    the catalog, no release event is turned into facts, decisions are not stored, and retrieval
-    does not call it. Until then every catalog version stays `undetermined` (D66).
+40. Eligibility is only partly connected: baseline facts are derived for the `CPS-SOP-211` pilot
+    and for the families a release touches, and release events become facts (Phase 7). Decisions are
+    not stored, and no release state reaches `scripts.ask`. Catalog versions stay `undetermined`
+    (D66).
 41. Supersession, open ends and expiry dates must be supplied as established facts; nothing infers
     them. Without baseline derivation, most baseline versions would have an unknown end and be
     ineligible.
@@ -2187,8 +2206,8 @@ supersession or revive a deleted version.
     so "known at" cannot be compared with calendar dates.
 43. Rule-level validity is separate and not implemented: OB-2026-21 v3 is the operative bulletin
     version from 2026-11-28, while its text says the $500 threshold applies from 2026-12-01.
-44. Identity reassessment is an input fact; no component produces it yet, so the DOP-210@v2 and
-    DOP-211@v2 collisions stay blocked even after the release-02 DELETE removes one copy.
+44. Identity reassessment is an input fact; no component produces it. The `DOP-210@v2` collision
+    stays blocked, and so does `DOP-211@v2`, by decision, after release 2 removed one copy (D167).
 45. Sources can be attached at later checkpoints, but a version's identity (`doc_id`, version) is
     fixed; re-identification of a source is not modelled.
 46. **Task 18:** `app/knowledge_graph/lineage_store.py`'s correctness rests on the live Neo4j run
@@ -2357,7 +2376,7 @@ supersession or revive a deleted version.
 | Indexing and retrieval; Task 19 added a two-version sample indexing path (`app/ingestion/chunking.py`, `app/ingestion/sample_indexing.py`, `app/retrieval/`, `scripts/ingest.py`; merged and pushed, CI success; no bulk indexing, no retrieval orchestration); Task 20 added offline corpus readiness (`--validate`), `--all --dry-run` planning and recoverable, failure-isolating execution of named versions (merged and pushed, CI success; full-corpus execution disabled pending Task 11, compatibility verification and budget approval); `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval; Task 21 added offline candidate retrieval, as-of enforcement and conflict resolution (`app/retrieval/models.py`, `canonical.py`, `vector.py`, `graph.py`, `eligible.py`, `conflicts.py`; merged and pushed, CI success; lifecycle decisions are injected, no real corpus wiring) | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
 | Deadline, SQL and regulation tools (implemented and verified offline, Phase 5; merged and pushed, CI success; called by the Phase 6 workflow (merged); live eCFR smoke test and focused evaluations pending) | `app/tools/` | Tools |
 | Agent, answer generation, citation validation (Phase 6 first slice: implemented and tested offline, merged; one live smoke test per model route) | `app/agent/`, `app/generation/`, `app/prompts/` | Agent/answers |
-| Change feed processor (implemented and verified offline on `feat/change-releases`, committed locally, not merged; production index and query wiring pending) | `app/lifecycle/`, `scripts/apply_changes.py` | Releases |
+| Change feed processor (implemented and verified offline on `feat/change-releases`, merged and pushed, CI success; production index and query wiring pending) | `app/lifecycle/`, `scripts/apply_changes.py` | Releases |
 | Ask endpoint and ask CLI (health endpoint exists) | `app/api/`, `scripts/ask.py` | Evaluation/API |
 | Docker | `Dockerfile`, `compose.yaml`, `.dockerignore` | Storage/API |
 | Submission deliverables | `submission/` | Submission |
