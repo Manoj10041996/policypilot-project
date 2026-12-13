@@ -399,3 +399,48 @@ def test_readiness_digest_is_stable_and_reflects_the_reconciled_content(
     assert first.digest == second.digest
     (root / CORPUS_RELATIVE_PATH / CURRENT).write_bytes(page("WI-001", "2", "Edited steps."))
     assert readiness(root, built).digest != first.digest
+
+
+# --- Task 11: normalization fingerprints in the readiness report -------------------------------
+
+from app.ingestion.normalization import NORMALIZATION_VERSION  # noqa: E402
+
+
+def test_readiness_fingerprints_every_file_and_keeps_every_alias(root: Path, built: Path) -> None:
+    result = readiness(root, built).normalization
+    assert result.rules_version == NORMALIZATION_VERSION
+    assert result.files == len(FILES) - 1  # every file with extracted text
+    assert result.failures == () and result.accounted
+    (candidate,) = result.duplicate_candidates
+    assert candidate.paths == (COPY, CURRENT)  # both paths are listed; nothing is merged
+    assert candidate.version_keys == ("WI-001@v2",)
+    assert candidate.byte_identical
+
+
+def test_copies_that_differ_only_in_typography_are_candidates_and_stay_separate(
+    tmp_path: Path,
+) -> None:
+    straight, curly = "wiki/OpsWiki/a.html", "wiki/OpsWiki/b.html"
+    body = "<html><body><p>The bank{} rule.</p></body></html>"
+    files = {
+        **FILES,
+        straight: body.format("'s").encode(),
+        curly: body.format("\u2019s").encode(),
+    }
+    root = make_reference_root(tmp_path / "reference", files)
+    catalog = tmp_path / "catalog.sqlite"
+    build(root, catalog)
+    result = readiness(root, catalog).normalization
+    (candidate,) = [c for c in result.duplicate_candidates if straight in c.paths]
+    assert candidate.paths == (straight, curly)
+    assert not candidate.byte_identical and candidate.version_keys == ()
+
+
+def test_readiness_fails_closed_if_normalization_would_change_content(
+    root: Path, built: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(catalog_build, "content_preserved", lambda original, normalized: False)
+    report = readiness(root, built)
+    assert len(report.normalization.failures) == len(FILES) - 1
+    assert not report.normalization.accounted
+    assert not report.reconciled and not report.ok

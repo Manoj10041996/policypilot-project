@@ -17,8 +17,10 @@ hash) and only then atomically replaces the target. On any failure the previous 
 byte-identical and the temporary file is removed.
 
 Out of scope here (later tasks): release events, lifecycle and retrieval eligibility, closing
-validity intervals, the rule table, and normalisation/fingerprinting (Task 11), which must exist
-before anything is indexed for retrieval.
+validity intervals and the rule table.
+
+The readiness report also fingerprints every file's text under the normalization rules (Task 11,
+``app.ingestion.normalization``). The catalog itself stores canonical text only.
 """
 
 import hashlib
@@ -39,6 +41,12 @@ from app.ingestion.chunking import ChunkConfig, chunk_blocks
 from app.ingestion.identity import RowEvidence, classify, combine_field, file_identity
 from app.ingestion.inventory import FileStatus, InventoryEntry
 from app.ingestion.models import QUOTABLE, ParsedDocument
+from app.ingestion.normalization import (
+    NORMALIZATION_VERSION,
+    content_preserved,
+    fingerprint,
+    normalize_text,
+)
 from app.ingestion.reconciliation import (
     ReferenceDocuments,
     RowStatus,
@@ -731,12 +739,87 @@ class VersionReconciliation(_Frozen):
         return sum(self.by_class.values()) == self.total and not self.chunk_failures
 
 
+class DuplicateCandidate(_Frozen):
+    """Files whose normalized text is equal. A lead for review only: nothing is merged."""
+
+    normalized_sha256: str
+    paths: tuple[str, ...]
+    version_keys: tuple[str, ...]  # every identity the paths carry; unversioned paths add none
+    byte_identical: bool
+
+
+class NormalizationReport(_Frozen):
+    """Every baseline file's extracted text under the current normalization rules."""
+
+    rules_version: str
+    files: int  # files with extracted text, each fingerprinted
+    changed: int  # whose normalized text differs from the canonical text
+    by_format: dict[str, int]
+    unverified_ocr: int  # fingerprinted files whose text is not quotable evidence
+    content_digest: str  # over every file's path and three hashes
+    duplicate_candidates: tuple[DuplicateCandidate, ...]
+    failures: tuple[str, ...]  # paths where normalizing emptied or changed the content
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def accounted(self) -> bool:
+        return sum(self.by_format.values()) == self.files and not self.failures
+
+
+def normalization_report(catalog: VersionCatalog) -> NormalizationReport:
+    """Fingerprint the baseline texts stored in ``catalog``. Reads only; deterministic."""
+    baselines = [e for e in catalog.events() if e.kind is EventKind.BASELINE_SNAPSHOT]
+    event_id = baselines[0].event_id if baselines else None
+    keys = {m.file_id: m.version_key for m in catalog.mappings()}
+    formats: Counter[str] = Counter()
+    groups: defaultdict[str, list[tuple[str, str, str | None]]] = defaultdict(list)
+    rows: list[tuple[str, str, str, str]] = []
+    failures: list[str] = []
+    changed = unverified = 0
+    for stored in sorted(catalog.source_files(), key=lambda f: f.file.path):
+        if stored.event_id != event_id or stored.text_id is None:
+            continue
+        document = catalog.text_document(stored.text_id)
+        path = stored.file.path
+        view = normalize_text(document.canonical_text).text
+        hashes = fingerprint(document)
+        formats[document.source_format.value] += 1
+        changed += view != document.canonical_text
+        unverified += not any(b.citation_eligibility in QUOTABLE for b in document.blocks)
+        if not view or not content_preserved(document.canonical_text, view):
+            failures.append(path)
+        rows.append((path, hashes.source_sha256, hashes.canonical_sha256, hashes.normalized_sha256))
+        groups[hashes.normalized_sha256].append(
+            (path, hashes.source_sha256, keys.get(stored.file_id))
+        )
+    return NormalizationReport(
+        rules_version=NORMALIZATION_VERSION,
+        files=len(rows),
+        changed=changed,
+        by_format=dict(sorted(formats.items())),
+        unverified_ocr=unverified,
+        content_digest=_digest({"rules_version": NORMALIZATION_VERSION, "files": rows}),
+        duplicate_candidates=tuple(
+            DuplicateCandidate(
+                normalized_sha256=digest,
+                paths=tuple(path for path, _, _ in members),
+                version_keys=tuple(sorted({key for _, _, key in members if key})),
+                byte_identical=len({source for _, source, _ in members}) == 1,
+            )
+            for digest, members in sorted(groups.items())
+            if len(members) > 1
+        ),
+        failures=tuple(failures),
+    )
+
+
 class CorpusReadiness(_Frozen):
     reference_root: str
     catalog_file: str
     baseline: BaselineCheck
     files: FileReconciliation
     versions: VersionReconciliation
+    normalization: NormalizationReport
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -745,6 +828,7 @@ class CorpusReadiness(_Frozen):
             self.baseline.matches
             and self.files.accounted
             and self.versions.accounted
+            and self.normalization.accounted
             and self.versions.locations == self.files.linked_to_version
         )
 
@@ -956,4 +1040,5 @@ def corpus_readiness(
             ),
             files=_file_reconciliation(documents, catalog, event_id),
             versions=_version_reconciliation(catalog, chunk_config),
+            normalization=normalization_report(catalog),
         )

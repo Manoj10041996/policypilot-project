@@ -1,6 +1,8 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-13 (Phase 8 slice 1 — evaluation **infrastructure** complete, offline:
+Last verified: 2026-12-13 (Task 11 — normalization and fingerprinting: implemented on
+`feat/normalize-fingerprint`, verified locally, **not committed**; see Task 11 below.
+Previous: 2026-12-13, Phase 8 slice 1 — evaluation **infrastructure** complete, offline:
 commit `2aa3cf9`, merged into `main` as `4d71115`, pushed, CI run 49078945703 success; the AI
 evaluation itself has **not** been run and no answer accuracy is known; see Phase 8 below. Previous: 2026-12-12, Phase 7 — change releases, offline: merged into `main` as `076d547`,
 pushed; CI run 49072743788 success; `scripts.ask` does not read release states yet; see Phase 7
@@ -1258,6 +1260,62 @@ scripts.check` completed in one run: format, lint, strict types and tests pass; 
 11 skipped, 23 deselected** (live and `ocr`), one known FastAPI `DeprecationWarning`, about 32
 minutes. Not run: Linux CI, live and `ocr` tests, any paid call or paid evaluation.
 
+### Task 11 — Text normalization and fingerprinting (branch `feat/normalize-fingerprint`)
+
+Original requirement: SHA-256 integrity, aliases retained, exact quote provenance preserved.
+Approved with safeguards: canonical text stays authoritative for retrieval, embeddings and
+citations. Decisions D176–D179.
+
+1. **`app/ingestion/normalization.py`** (rules `nfc-typography/1`): a view with a map back to the
+   canonical text, an independent content check and `fingerprint` (file bytes, canonical text,
+   normalized text, rules version).
+2. **Readiness** (`scripts.ingest --validate`) fingerprints every baseline file and lists duplicate
+   candidates with every path and version. `--all` recomputes this and refuses a report that is
+   missing, malformed, from other rules, failing or stale.
+3. **Gate:** `NORMALIZATION_READY = True`. Full-corpus `--all --execute` still raises
+   `NotImplementedError`; wiring and budget need separate approval. A readiness report written
+   before this task is refused until `--validate` is run again.
+4. **Not changed:** canonical text, parsers, catalog schema, chunking, embeddings, LightRAG,
+   Pinecone, Neo4j, lifecycle, metadata reconciliation.
+
+**Measured on the stored catalog** (read-only): 364 files (docx 159, eml 20, html 98, pdf 66
+including 7 unverified OCR, pptx 8, xlsx 13); 320 views differ from their canonical text; no
+content-check failure; every view character maps back in order; no visible character is lost;
+48,042 blocks map out and back inside their own span. **4 duplicate-candidate groups**, all with
+identical canonical text already, so normalization found no additional candidate:
+
+| Version | Files differ in bytes |
+|:--|:--|
+| `JA-121@v1` (two paths), `POL-001@v3` (two paths) | no |
+| `DOP-210@v2`, `DOP-211@v2` (the blocked identity collisions) | yes |
+
+The two collision pairs have identical **extracted** text. That does not show the files are the
+same (parsers skip comments, notes and text boxes) and resolves nothing: both stay blocked.
+
+**Quote-formatting item** (development citations only, counts): 103 of 134 exact, 0 found only
+after normalization, 22 not found, 9 cite a version with no usable text. The gap is not
+typography; no rule was tuned to it.
+
+**Verification (2026-12-13, Windows, uncommitted tree, run one at a time):**
+
+| Check | Result |
+|:--|:--|
+| `tests/integration/test_normalization_corpus.py` | 5 passed, all 364 files |
+| `tests/integration/test_catalog_corpus.py` | 14 passed |
+| `scripts.build_catalog` | `unchanged`; catalog file hash identical |
+| `scripts.ingest --validate` | `ok`; 364 files fingerprinted, no normalization failure, 4 candidate groups; chunks 2,403 confirmed and 524 provisional, as before |
+| Format, lint, strict types | pass |
+| `pytest -m "not live and not ocr"` | **2,811 passed, 11 skipped, 0 failed** of 2,822 selected (23 deselected) |
+
+The full gate was run as its four parts, not as one `scripts.check` command: the machine was
+critically low on memory (a first attempt at the corpus tests was stopped by the harness). The tests
+ran as 10 non-overlapping batches covering all 136 files, each in a fresh process. Skips: 9 API
+tests (Windows), 1 tokenizer vocabulary absent, 1 symbolic link not permitted. Not run: Linux CI,
+live and `ocr` tests, the `--all --dry-run` against the new report, any paid call.
+
+**Limits:** a long dash beside a number stays, so two copies differing only there are not matched;
+`changed` and the hashes cover extracted text only; no live or paid call was made.
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -1438,6 +1496,10 @@ minutes. Not run: Linux CI, live and `ocr` tests, any paid call or paid evaluati
 | D173 | `dev` runs development questions only; other checkpoints run all 117, take no filter and are refused unless corpus, release state and answer path match | Fail closed; held-out data is not used for diagnosis |
 | D174 | Official checkpoints are compared only under one configuration (code, models, prompt, limits, prices); development runs name the differences | Never mix run configurations, but a fix needs a regression check |
 | D175 | Evaluation turns live regulation APIs off | Reproducible, and no network call without `--allow-paid` |
+| D176 | Normalized text is used only for fingerprints, duplicate candidates and readiness; chunks, embeddings and citations use canonical text | User decision; retrieval accepts only verbatim chunk text |
+| D177 | NFC, spacing, curly quotes, hyphens and ellipsis are unified; a long dash beside a number or currency sign, the minus sign, case, symbols and markup are not | Never risk a number, sign or regulatory reference |
+| D178 | Equal normalized text marks duplicate candidates; identities, versions, metadata and paths are never merged | Equal extracted text is not proof of one document |
+| D179 | The readiness gate recomputes the normalization result from the catalog and compares it | A stale or edited report fails closed |
 
 ## 5. Verification results
 
@@ -2144,7 +2206,7 @@ paid call.
 | Lifecycle integration: persisted eligibility in SQLite (schema migration), and reading a release state from the retrieval filter, `scripts.ask`, the API and evaluation (release events already become facts, Phase 7) | Releases / retrieval — needs a plan and approval |
 | Change-release follow-ups: a production index of release content (paid; needs a budget, and merged entity summaries must not keep deleted text); `submission/changes_applied.md`; the `DOP-210@v2` collision and unresolved identities. `DOP-211@v2` stays blocked by decision (D167) | Releases — needs a plan and approval |
 | Authority resolution: the rule table (`[rule_from, rule_to)`, scope, correction history), precedence by authority, scope, effective dates and explicit overrides (never recency alone), and conflict detection; replaces the provisional prefix tiers (D68) | Conflict / answers — needs a plan and approval |
-| Task 11 — normalize canonical text and fingerprint content (Task 09 done; plan to be revisited for the whole corpus, including OCR eligibility per D57, and approved before implementation) | Parsing/catalog — awaiting plan approval |
+| Task 11 closure: commit, merge, push and Linux CI | Awaiting approval |
 | Task 12 — scope unresolved until the original roadmap is reconciled with these task numbers (user decision 2026-12-09). Do not repeat Task 10 (metadata extraction and registry reconciliation, done); an untracked `plan-review/` note maps roadmap prompt 12 to that work | Awaiting roadmap reconciliation |
 | `.claude/settings.json`, `.claude/hooks/check_command.py`, `.claude/rules/frontend.md` (`ingestion.md` supplied 2026-12-07; `evaluation.md` committed with `27e16dd`) | When supplied by the user |
 | Private Pinecone delete-LSN diagnostic (`tests/integration/test_pinecone_delete_lsn_diagnostic.py`): deferred and unapproved; its gate `POLICYPILOT_PINECONE_DELETE_LSN_DIAGNOSTIC` must be renamed (the strict settings loader rejects unknown `POLICYPILOT_*` names) before it can run | Only if the delete-LSN design question is reopened |
@@ -2152,7 +2214,7 @@ paid call.
 | **Task 20 follow-ups:** full-corpus `--all --execute` wiring (production workspace, its own ledger, `--approve-plan` check against a fresh dry run), after Task 11 and a separate budget approval above the $1.00 cap; the decision whether the 111 provisional versions (524 chunks) are indexed; a Linux-container run of the Task 20 tests | Indexing — needs a plan and approval |
 | **Task 21 follow-ups:** wiring retrieval to real lifecycle facts (baseline derivation, then releases); claim and override extraction from candidate chunks (agent task); a rule table for rule-level effective dates (item 43); a live retrieval check against the Task 19 sample workspace (two query embeddings, needs approval); a validated extraction step that produces trusted claims and overrides (D139); temporal retrieval evaluation probes for graph paths supported only by ineligible versions (item 60) | Retrieval/agent — needs a plan and approval |
 | Bulk real-corpus indexing into LightRAG with the production stores (Neo4j graph, Pinecone vectors); the future ingestion implementation must use `ainsert_custom_chunks` for document-version identities (D111) and keep `delete_llm_cache=False` unless no surviving version shares the deleted version's exact text (D112) | Indexing — needs a plan and approval; depends on Task 11. A two-version sample exists (Task 19); a changed generation configuration needs a fresh workspace (D122) |
-| **Phase 8 remaining:** Task 11; lifecycle facts for the whole corpus; full-corpus indexing wiring and budget; calculator routing for deadline questions without a case number; release-aware retrieval and an index of release content; then paid evaluation of `baseline` and `release_1..3`, failure analysis, the `/ask` endpoint, the backend Dockerfile and `submission/` | Each needs a plan and approval; paid runs need a budget |
+| **Phase 8 remaining:** lifecycle facts for the whole corpus; full-corpus indexing wiring and budget; calculator routing for deadline questions without a case number; release-aware retrieval and an index of release content; then paid evaluation of `baseline` and `release_1..3`, failure analysis, the `/ask` endpoint, the backend Dockerfile and `submission/` | Each needs a plan and approval; paid runs need a budget |
 | **Phase 6 follow-ups:** focused evaluations (the runner exists, Phase 8; paid runs not done); aggregate queries; bank targets beside legal limits; the `CLAUDE.md` section 9 starter-state text | Agent, on approval |
 | **Phase 5 follow-ups:** typed aggregate queries for database questions; **pending:** the live eCFR smoke test and the section 10 focused evaluations; verification of an operating calendar; the `CLAUDE.md` section 9 starter-state text, which still says no tools exist | Agent, or on approval |
 | **Baseline lifecycle pilot follow-ups:** the other two-version families, then families with three or more; further "Supersedes" formats (58 versions have such a row, in several styles); cross-document replacement such as `DOP-211`; persisting eligibility and wiring it into retrieval | Parsing/catalog — needs a plan and approval |

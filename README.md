@@ -271,15 +271,31 @@ uv run --locked python -m scripts.ingest --all --dry-run --max-output-tokens 300
 with the catalog baseline twice, independently: the 364 physical files (parsed, OCR-only, failed,
 unsupported, empty; hash and text compared with the catalog; unversioned files; duplicates) and
 the 338 logical document versions (confirmed, provisional, collision, no text, no quotable
-text; chunks checked to be verbatim). It exits 0 only when every file and version reconciles and
-every parser is clean (1 otherwise, with the report kept). `--all --dry-run` needs that report,
+text; chunks checked to be verbatim). It also fingerprints every file's text under the
+normalization rules (below). It exits 0 only when every file and version reconciles, every parser
+is clean and normalization changed no content (1 otherwise, with the report kept). `--all --dry-run` needs that report,
 selects the confirmed, indexable versions (provisional identities only with
 `--include-provisional`) and prints chunk counts, the adaptive worst-case cost, an empirical
 cost reference from the Task 19 ledger, and a plan hash. Neither command makes a network or model
-call. Full-corpus `--all --execute` is refused: it needs Task 11 and a separate budget approval.
+call. `--all` also refuses a report that is missing, older than the current rules or no longer
+matching the catalog. Full-corpus `--all --execute` is still refused: its wiring is not built, and
+a run needs a separate budget approval.
 Indexing named versions (`--keys ... --execute`) is the Task 19 path; it now journals each
 version, isolates document-specific failures and never retries a failed version without
 `--retry-failed`.
+
+### Text normalization and fingerprints
+
+The extracted text is the authoritative evidence: retrieval, embeddings and citations use it
+unchanged. A normalized view (`app/ingestion/normalization.py`) is used only for fingerprints,
+duplicate detection and ingestion readiness. It removes invisible characters, unifies spacing and
+line breaks, composes Unicode (NFC) and writes curly quotes, hyphens and the ellipsis plainly. A
+long dash stays as written beside a number or currency sign, where it may be a minus sign or a
+range, and the minus sign is never changed; case, digits, symbols and markup are left alone.
+
+The readiness report lists files whose normalized text is equal as **duplicate candidates**, with
+every path and version. They are leads for a person: nothing is merged, and no identity or
+metadata changes.
 
 ## OCR of the scanned PDFs (restricted capability)
 
