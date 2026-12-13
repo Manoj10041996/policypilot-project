@@ -96,8 +96,9 @@ _COMPLETED_EARLY: Final = "investigation_completed_within_initial_period"
 _CONFIRMATION_MISSING: Final = "written_confirmation_not_received"
 _ON_BANK_CALENDAR: Final = "on_bank_calendar:"
 _BANK_CALENDAR_NOTE: Final = (
-    "Regulation E business-day dates are bank-calendar results (CPS-SOP-231); compliance with "
-    "them is undetermined because the institution's operating calendar is not verified"
+    "Regulation E business-day dates are bank-calendar results (CPS-SOP-231); the institution's "
+    "operating calendar is not verified, so compliance with them is undetermined except where a "
+    "step fell within as many calendar days, which is on time under any calendar"
 )
 _KNOWN_NOTICE_TYPES: Final = frozenset({"oral", "written"})
 
@@ -286,9 +287,17 @@ def _done(
     condition: str | None = None,
     reasons: tuple[str, ...] = (),
     outer: date | None = None,
+    certain_by: date | None = None,
 ) -> Obligation:
+    """``certain_by``: a business-day period's start plus as many calendar days. A step done by
+    then is on time whichever days the institution was open, because N business days are never
+    shorter than N calendar days. Lateness cannot be certain without the operating calendar."""
     on_time = None if actual is None else actual <= due
     bank_calendar = basis is DueDateBasis.BANK_CALENDAR
+    met = on_time
+    if bank_calendar and not verified:
+        proven = actual is not None and certain_by is not None and actual <= certain_by
+        met = True if proven else None
     return Obligation(
         obligation=which,
         reg_ref=ref,
@@ -296,7 +305,7 @@ def _done(
         due_date=due,
         actual_date=actual,
         basis=basis,
-        met=None if bank_calendar and not verified else on_time,
+        met=met,
         met_by_bank_calendar=on_time if bank_calendar else None,
         condition=condition,
         reasons=reasons,
@@ -502,6 +511,7 @@ def _written_confirmation(context: _Context, rule: RegEPeriods) -> tuple[Obligat
         basis=DueDateBasis.BANK_CALENDAR,
         verified=context.verified,
         actual=received,
+        certain_by=context.notice_date + timedelta(days=rule.written_confirmation_business_days),
     )
     if received is not None:
         return item, None if received <= due else "received_late"
@@ -529,6 +539,7 @@ def _initial_determination(
         verified=context.verified,
         actual=actual,
         condition=_INITIAL_CONDITION,
+        certain_by=context.notice_date + timedelta(days=initial_days),
     )
 
 
@@ -589,6 +600,7 @@ def _provisional_credit(
         actual=actual,
         condition=_CREDIT_CONDITION,
         reasons=tuple(reasons),
+        certain_by=context.notice_date + timedelta(days=initial_days),
     )
 
 
@@ -614,6 +626,7 @@ def _credit_notice(context: _Context, rule: RegEPeriods) -> Obligation:
         basis=DueDateBasis.BANK_CALENDAR,
         verified=context.verified,
         actual=sent,
+        certain_by=credited + timedelta(days=rule.provisional_credit_notice_business_days),
     )
 
 
@@ -683,6 +696,7 @@ def _result_report(context: _Context, rule: RegEPeriods) -> Obligation:
         basis=DueDateBasis.BANK_CALENDAR,
         verified=context.verified,
         actual=sent,
+        certain_by=determined + timedelta(days=rule.report_results_business_days),
     )
 
 

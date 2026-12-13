@@ -822,10 +822,18 @@ def test_business_day_dates_are_labelled_bank_calendar_and_compliance_is_undeter
         event(date(2022, 3, 28), "NOTICE_SENT", NoticeKind.FINAL_DETERMINATION),
     ]
     result = assess(full_case(), events)
+    # Done within as many calendar days as the business-day period: on time under any calendar.
+    # Done later than that: it depends on which days the institution was open.
+    proven = {
+        ObligationId.WRITTEN_CONFIRMATION,  # 7 days after the notice, period 10
+        ObligationId.PROVISIONAL_CREDIT_NOTICE,  # 1 day after the credit, period 2
+        ObligationId.RESULT_REPORT,  # 3 days after the determination, period 3
+    }
     for which in _BUSINESS_DAY_OBLIGATIONS:
         item = result.obligation(which)
         assert item.basis is DueDateBasis.BANK_CALENDAR, which
-        assert item.due_date is not None and item.met is None, which
+        assert item.due_date is not None, which
+        assert item.met is (True if which in proven else None), which
     # The bank-calendar comparison is still available, under its own name.
     credit = result.obligation(ObligationId.PROVISIONAL_CREDIT)
     assert credit.due_date == date(2022, 3, 21) and credit.met_by_bank_calendar is False
@@ -833,6 +841,19 @@ def test_business_day_dates_are_labelled_bank_calendar_and_compliance_is_undeter
     assert wc.met_by_bank_calendar is True
     assert any("bank-calendar" in n and "undetermined" in n for n in result.notes)
     assert "not verified" in result.business_day_basis
+
+
+@pytest.mark.parametrize(
+    ("credited", "met"),
+    [(date(2022, 3, 17), True), (date(2022, 3, 18), None), (date(2022, 3, 22), None)],
+    ids=["tenth-calendar-day", "eleventh-still-within-bank-days", "after-the-bank-date"],
+)
+def test_on_time_is_certain_only_within_that_many_calendar_days(
+    credited: date, met: bool | None
+) -> None:
+    # notice Monday 2022-03-07; lateness can never be certain without the operating calendar
+    result = assess(reg_e_facts(provisional_credit_date=credited))
+    assert result.obligation(ObligationId.PROVISIONAL_CREDIT).met is met
 
 
 def test_calendar_day_and_cycle_periods_still_determine_compliance() -> None:

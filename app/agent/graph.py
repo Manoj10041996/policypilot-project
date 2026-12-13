@@ -156,7 +156,7 @@ def build_graph(services: Services, today: date) -> Any:
             # Quote only the very version the periods were read from.
             if isinstance(found, RegulationEvidence) and found.sha256 == result.provenance.sha256:
                 evidence = found
-        return {"response": scenario_answer(result, resolved, evidence)}
+        return {"response": scenario_answer(state["request"].question, result, resolved, evidence)}
 
     def offer(state: State, spans: tuple[EvidenceSpan, ...]) -> State:
         eligible = tuple(s for s in spans if not looks_like_instruction(s.text))

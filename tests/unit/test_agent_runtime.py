@@ -323,15 +323,65 @@ def test_a_bank_calendar_result_is_reported_without_claiming_compliance(tmp_path
     services = FixtureServices(tmp_path)
     with sqlite3.connect(services.database_path) as connection:
         connection.execute(
-            "UPDATE dispute_cases SET provisional_credit_date = '2022-03-15' "
+            "UPDATE dispute_cases SET provisional_credit_date = '2022-03-18' "
             "WHERE case_id = 'HL-2022-000002'"
         )
     connection.close()
     response = ask(services, DEADLINE_QUESTION)
-    assert "Recorded 2022-03-15: compliance undetermined" in response.answer
+    assert "Recorded 2022-03-18: compliance undetermined" in response.answer
     assert "on the bank calendar: met" in response.answer
+
+
+@pytest.mark.parametrize(
+    ("credited", "lead"),
+    [
+        ("2022-03-15", "Yes."),
+        ("2022-03-18", "Not conclusively established."),
+        ("2022-03-28", "Not conclusively established."),
+        (None, "Not established."),
+    ],
+    ids=["proven-on-time", "on-time-on-bank-days", "late-on-bank-days", "nothing-recorded"],
+)
+def test_a_yes_or_no_question_is_answered_first_only_as_far_as_the_evidence_goes(
+    tmp_path: Path, credited: str | None, lead: str
+) -> None:
+    services = FixtureServices(tmp_path)
+    with sqlite3.connect(services.database_path) as connection:
+        connection.execute(
+            "UPDATE dispute_cases SET provisional_credit_date = ? WHERE case_id = 'HL-2022-000002'",
+            (credited,),
+        )
+    connection.close()
+    response = ask(services, "Was provisional credit on HL-2022-000002 posted on time?")
+    assert response.answer.startswith(lead), response.answer[:200]
+    assert "2022-03-18" in response.answer.split("\n")[0]  # the calculated date is explained
+
+
+def test_a_calendar_day_step_can_be_answered_no(tmp_path: Path) -> None:
+    services = FixtureServices(tmp_path)
+    response = ask(services, "Was the customer's notice on HL-2022-000001 timely?")
+    assert response.answer.startswith("Yes."), response.answer[:200]
+    with sqlite3.connect(services.database_path) as connection:
+        connection.execute(
+            "UPDATE dispute_cases SET notice_date = '2022-05-30' WHERE case_id = 'HL-2022-000001'"
+        )
+    connection.close()
+    late = ask(services, "Was the customer's notice on HL-2022-000001 timely?")
+    assert late.answer.startswith("No."), late.answer[:200]
 
 
 def test_an_answer_narrowed_to_the_named_step_says_others_exist(tmp_path: Path) -> None:
     response = ask(FixtureServices(tmp_path), DEADLINE_QUESTION)
     assert "Only the step(s) your question names are shown" in response.answer
+
+
+def test_asking_whether_it_was_late_flips_the_yes_and_no(tmp_path: Path) -> None:
+    services = FixtureServices(tmp_path)
+    with sqlite3.connect(services.database_path) as connection:
+        connection.execute(
+            "UPDATE dispute_cases SET provisional_credit_date = '2022-03-15' "
+            "WHERE case_id = 'HL-2022-000002'"
+        )
+    connection.close()
+    response = ask(services, "Was provisional credit on HL-2022-000002 late?")
+    assert response.answer.startswith("No."), response.answer[:200]

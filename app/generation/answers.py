@@ -170,6 +170,52 @@ def asked_obligations(question: str, assessment: CaseDeadlineAssessment) -> tupl
     return tuple(item for item in assessment.obligations if item.obligation in wanted)
 
 
+# A question whose last sentence asks for yes or no.
+_YES_OR_NO: Final = re.compile(
+    r"(?:^|[.?!]\s+)(?:was|were|is|are|did|does|do|has|have|had)\b[^.?!]*\?\s*$", re.IGNORECASE
+)
+_ASKS_ON_TIME: Final = re.compile(r"\b(?:on time|timely|in time|within|met|meet)\b", re.IGNORECASE)
+_ASKS_LATE: Final = re.compile(
+    r"\b(?:late|overdue|miss(?:ed|ing)?|violat\w+|breach\w*|fail\w*)\b", re.IGNORECASE
+)
+
+
+def _yes_or_no(question: str, met: bool) -> str | None:
+    """ "Yes." or "No.", only when the question plainly asks one way round."""
+    if not _YES_OR_NO.search(question):
+        return None
+    on_time, late = _ASKS_ON_TIME.search(question), _ASKS_LATE.search(question)
+    if bool(on_time) == bool(late):
+        return None
+    return "Yes." if met == bool(on_time) else "No."
+
+
+def _verdict(question: str, items: Sequence[Obligation]) -> str | None:
+    """The first line of an answer about one step: only as definite as the evidence."""
+    if len(items) != 1 or not _YES_OR_NO.search(question):
+        return None
+    item = items[0]
+    if item.status is not ObligationStatus.COMPUTED:
+        return None
+    name = _label(item.obligation)
+    if item.actual_date is None:
+        return f"Not established. No date is recorded for this step; it was due {item.due_date}."
+    if item.met is not None:
+        lead = _yes_or_no(question, item.met)
+        if lead is None:
+            return None
+        when = "on or before" if item.met else "after"
+        return f"{lead} {name}: recorded {item.actual_date}, {when} the {item.due_date} deadline."
+    if item.met_by_bank_calendar is None:
+        return None
+    result = "on time" if item.met_by_bank_calendar else "late"
+    return (
+        f"Not conclusively established. On Harborline's business-day calendar it was {result}: "
+        f"due {item.due_date}, recorded {item.actual_date}. That calendar is not verified as the "
+        "institution's operating calendar (12 CFR 1005.2(d))."
+    )
+
+
 def deadline_answer(
     question: str,
     view: PromptCaseFacts,
@@ -208,7 +254,9 @@ def deadline_answer(
     source = (
         "given explicitly" if resolved.source is AsOfSource.EXPLICIT else "the case's notice date"
     )
+    verdict = _verdict(question, items)
     lines = [
+        *((verdict, "") if verdict else ()),
         f"Case {view.case_id} ({view.regulation}). Notice date {assessment.notice_date}, from the "
         f"case record. Rules in force on {resolved.as_of} ({source}).",
         "",
@@ -265,10 +313,17 @@ def deadline_answer(
 
 
 def scenario_answer(
-    result: ScenarioResult, resolved: ResolvedAsOf, evidence: RegulationEvidence | None
+    question: str,
+    result: ScenarioResult,
+    resolved: ResolvedAsOf,
+    evidence: RegulationEvidence | None,
 ) -> AnswerResponse:
     """A calculation over the question's own facts, with the governing text when it applies."""
-    lines = [*result.findings, f"Rules in force on {resolved.as_of}."]
+    lead = None if result.met is None else _yes_or_no(question, result.met)
+    findings = list(result.findings)
+    if lead:
+        findings[0] = f"{lead} {findings[0]}"
+    lines = [*findings, f"Rules in force on {resolved.as_of}."]
     tools = [_tool(ToolName.DEADLINE_CALCULATOR, " ".join(result.findings)[:1000])]
     notes = list(result.notes)
     if result.obligations:

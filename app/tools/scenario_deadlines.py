@@ -48,6 +48,7 @@ class ScenarioResult(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     findings: tuple[str, ...]
+    met: bool | None = None  # a timeliness verdict, for a question that asks for one
     obligations: tuple[ObligationId, ...] = ()  # whose governing paragraphs apply
     derived: DerivedFacts | None = None
     reg_refs: tuple[str, ...] = ()
@@ -242,6 +243,7 @@ def assess_scenario(
                 "Z's window runs from the first statement that showed the error."
             )
         return ScenarioResult(
+            met=notice <= last,
             findings=(
                 f"The notice of {notice} {verdict}: the last timely day is {last}, "
                 f"{periods.notice_window_days} calendar days after the statement of {statement}.",

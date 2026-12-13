@@ -187,3 +187,11 @@ def test_what_cannot_be_established_is_refused(
     response = answer(services, question, **fields)
     assert (response.refused, response.refusal_reason) == (True, RefusalReason.MISSING_EVIDENCE)
     assert expected in response.answer
+
+
+@pytest.mark.parametrize(("reported", "lead"), [("2022-03-11", "Yes."), ("2022-03-12", "No.")])
+def test_a_stated_timeliness_question_starts_with_the_answer(
+    services: FixtureServices, reported: str, lead: str
+) -> None:
+    response = answer(services, f"{STATEMENT}{reported}. Is the notice timely?")
+    assert response.answer.startswith(lead)
