@@ -328,4 +328,5 @@ def test_answer_context_can_only_carry_canonical_text_and_its_provenance() -> No
         "locator",
         "occurrences",
         "occurrence_spans",
+        "provisional",  # a yes/no marker about the version's validity, not content
     }  # no score, no graph path, no description field exists to be filled

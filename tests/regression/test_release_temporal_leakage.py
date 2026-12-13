@@ -64,6 +64,7 @@ def seen(state: Path, checkpoint: Checkpoint, as_of: date) -> set[str]:
 SOP2, SOP3 = f"{build.SOP}@v2", f"{build.SOP}@v3"
 OB1, OB2, OB3 = (f"{build.BULLETIN}@v{n}" for n in (1, 2, 3))
 WI1 = f"{build.WIKI}@v1"
+POL1 = "POL-900@v1"  # no release touches it; its baseline facts make it current from 2024-01-01
 
 
 @pytest.mark.parametrize(
@@ -86,6 +87,14 @@ def test_only_what_is_known_and_in_force_reaches_the_answer_context(
 
     versions = seen(state, known, as_of)
 
-    # POL-900 and DOP-900 are untouched by the releases' facts or blocked: POL-900 has no derived
-    # facts here, and the DOP-900 collision is never evidence.
-    assert versions == expected
+    # POL-900 is current on every date here; the DOP-900 collision is never evidence.
+    assert versions == expected | {POL1}
+
+
+@pytest.mark.parametrize("checkpoint", [0, 1, 2, 3])
+def test_an_untouched_family_is_not_visible_before_its_own_start(
+    state: Path, checkpoint: int
+) -> None:
+    known = BASELINE if checkpoint == 0 else Checkpoint(checkpoint)
+    assert POL1 not in seen(state, known, date(2023, 12, 31))
+    assert POL1 in seen(state, known, date(2024, 1, 1))

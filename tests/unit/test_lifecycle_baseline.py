@@ -160,48 +160,79 @@ def test_a_replaces_row_naming_another_document_ends_nothing() -> None:
     assert eligible(facts, date(2025, 2, 1)) == {V2}
 
 
-# --- start dates need the document and the registry to agree ------------------------------------
+# --- start dates: agreed, single-source (provisional) or unknown ---------------------------------
 
 
-@pytest.mark.parametrize(
-    "confirmation",
-    [Confirmation.PROVISIONAL, Confirmation.DISPUTED, Confirmation.UNKNOWN],
-)
-def test_a_start_without_agreement_is_unknown(confirmation: Confirmation) -> None:
-    selected = V1_START if confirmation is Confirmation.PROVISIONAL else None
-    first = version(1, selected, effective_date_confirmation=confirmation)
+@pytest.mark.parametrize("confirmation", [Confirmation.DISPUTED, Confirmation.UNKNOWN])
+def test_a_disputed_or_missing_start_is_unknown(confirmation: Confirmation) -> None:
+    first = version(1, None, effective_date_confirmation=confirmation)
     facts = derive_family_facts(inventory(first=first))
     for day in (date(2023, 6, 5), date(2024, 1, 1)):
         assert V1 not in eligible(facts, day)
     assert FindingCode.START_NOT_CONFIRMED in codes(facts)
 
 
-def test_an_unconfirmed_successor_start_leaves_the_predecessor_end_unknown() -> None:
+def test_a_single_source_start_is_usable_and_stays_provisional() -> None:
+    first = version(1, V1_START, effective_date_confirmation=Confirmation.PROVISIONAL)
+    facts = derive_family_facts(inventory(first=first))
+    decision = evaluate(facts.facts, BASELINE, V1_START)[V1]
+    assert decision.reason is Reason.ELIGIBLE and decision.provisional
+    assert FindingCode.START_PROVISIONAL in codes(facts)
+
+
+def test_a_single_source_successor_start_dates_the_predecessor_provisionally() -> None:
     second = version(2, V2_START, effective_date_confirmation=Confirmation.PROVISIONAL)
+    facts = derive_family_facts(inventory(second=second))
+    decision = evaluate(facts.facts, BASELINE, date(2024, 1, 1))[V1]
+    assert decision.reason is Reason.ELIGIBLE and decision.provisional
+
+
+def test_an_unknown_successor_start_leaves_the_predecessor_end_unknown() -> None:
+    second = version(2, None, effective_date_confirmation=Confirmation.UNKNOWN)
     facts = derive_family_facts(inventory(second=second))
     # Not even before the successor's supposed start: an unknown end is never treated as open.
     assert eligible(facts, date(2024, 1, 1)) == set()
     assert FindingCode.SUCCESSOR_START_NOT_CONFIRMED in codes(facts)
 
 
-# --- only one Supersedes format ----------------------------------------------------------------
+# --- Supersedes formats ------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
     "value",
     [
-        None,  # no row at all
-        "New",
-        "None",
         "Version 1 dated 2023-06-05",
+        f"{DOC} v1.0, dated 2023-06-05",
+        "Version 1, effective 2023-06-05",
+    ],
+)
+def test_every_supersedes_wording_the_corpus_uses_is_read(value: str) -> None:
+    facts = derive_family_facts(inventory(supersedes=value))
+    assert eligible(facts, date(2024, 1, 1)) == {V1}
+    assert eligible(facts, date(2025, 2, 1)) == {V2}
+
+
+@pytest.mark.parametrize("value", [None, "New", "None"])
+def test_no_statement_leaves_the_predecessor_unknown_and_the_latest_open(
+    value: str | None,
+) -> None:
+    facts = derive_family_facts(inventory(supersedes=value))
+    assert eligible(facts, date(2024, 1, 1)) == set()  # v1 is never assumed to have run on
+    assert eligible(facts, date(2025, 2, 1)) == {V2}
+    assert reasons(facts, date(2025, 2, 1))[V1] is Reason.END_UNKNOWN
+    assert FindingCode.END_UNKNOWN in codes(facts)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
         f"{DOC} v1.0",
         f"{DOC} v1.1 dated 2023-06-05",
-        f"{DOC} v1.0, dated 2023-06-05",
         f"{DOC} v1.0 dated 2023-06-05 and DOP-211",
         f"{DOC} v2.0 dated 2025-01-15",  # itself
     ],
 )
-def test_an_unsupported_or_missing_statement_establishes_no_end(value: str | None) -> None:
+def test_an_unreadable_statement_fails_closed_for_the_whole_document(value: str) -> None:
     facts = derive_family_facts(inventory(supersedes=value))
     for day in (date(2024, 1, 1), date(2025, 2, 1)):
         assert eligible(facts, day) == set()
@@ -332,14 +363,27 @@ def test_a_registry_row_without_a_version_withholds_the_open_end() -> None:
     [
         {"status": None, "status_confirmation": Confirmation.DISPUTED},
         {"status": "superseded"},
-        {"status_confirmation": Confirmation.PROVISIONAL},
+        {"registry_status": "superseded"},
+        {"registry_status": "expired"},
+        {"registry_status": "conflicting"},
     ],
 )
-def test_the_open_end_needs_registry_and_document_to_say_active(
-    overrides: dict[str, object],
-) -> None:
+def test_the_open_end_needs_a_status_that_supports_it(overrides: dict[str, object]) -> None:
     facts = derive_family_facts(inventory(second=version(2, V2_START, **overrides)))
     assert V2 not in eligible(facts, date(2025, 2, 1))
+
+
+def test_a_status_only_one_source_states_opens_the_end_provisionally() -> None:
+    second = version(2, V2_START, status_confirmation=Confirmation.PROVISIONAL)
+    facts = derive_family_facts(inventory(second=second))
+    decision = evaluate(facts.facts, BASELINE, date(2025, 2, 1))[V2]
+    assert decision.reason is Reason.ELIGIBLE and decision.provisional
+
+
+def test_the_pilot_shape_needs_no_provisional_marker() -> None:
+    facts = derive_family_facts(inventory())
+    for on in (date(2024, 1, 1), date(2025, 2, 1)):
+        assert not any(d.provisional for d in evaluate(facts.facts, BASELINE, on).values())
 
 
 def test_a_third_version_without_a_statement_withholds_the_open_end() -> None:
@@ -408,3 +452,59 @@ def test_the_catalog_adapter_reads_the_family_and_changes_nothing(tmp_path: Path
     assert eligible(facts, date(2025, 1, 14)) == {V1}
     assert eligible(facts, date(2025, 1, 15)) == {V2}
     assert path.read_bytes() == before
+
+
+def test_a_blank_registry_version_on_an_identified_file_is_not_a_missing_version(
+    tmp_path: Path,
+) -> None:
+    current, copy = "wiki/lib/sop.html", "wiki/lib/sop-copy.html"
+    root = tmp_path / "reference"
+    for relative in (current, copy):
+        target = root / CORPUS_RELATIVE_PATH / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(html("2", "2025-01-15"))
+    registry = root / REGISTRY_RELATIVE_PATH
+    registry.parent.mkdir(parents=True)
+    rows = [
+        ",".join(REGISTRY_COLUMNS),
+        f"{current},PolicyHub,{DOC},Provisional Credit,2,active,2025-01-15,A,2025-02-18",
+        f"{copy},PolicyHub,{DOC},Provisional Credit,,active,2025-01-15,A,2025-02-18",
+    ]
+    registry.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    path = tmp_path / "catalog.sqlite"
+    catalog_build.build_catalog(root, path, transcript_dir=root / "no-ocr")
+    with VersionCatalog.open(path) as catalog:
+        facts = derive_family_facts(read_family_inventory(catalog, DOC))
+    assert eligible(facts, date(2025, 2, 1)) == {V2}
+
+
+@pytest.mark.parametrize(
+    ("status", "effective", "expected"),
+    [
+        ("superseded", "2025-01-15", Reason.END_UNKNOWN),  # contradicts "active"
+        ("active", "2025-03-01", Reason.START_UNKNOWN),  # contradicts the date
+    ],
+    ids=["status", "date"],
+)
+def test_a_versionless_registry_row_that_disagrees_is_not_ignored(
+    tmp_path: Path, status: str, effective: str, expected: Reason
+) -> None:
+    current, copy = "wiki/lib/sop.html", "wiki/lib/sop-copy.html"
+    root = tmp_path / "reference"
+    for relative in (current, copy):
+        target = root / CORPUS_RELATIVE_PATH / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(html("2", "2025-01-15"))
+    registry = root / REGISTRY_RELATIVE_PATH
+    registry.parent.mkdir(parents=True)
+    rows = [
+        ",".join(REGISTRY_COLUMNS),
+        f"{current},PolicyHub,{DOC},Provisional Credit,2,active,2025-01-15,A,2025-02-18",
+        f"{copy},PolicyHub,{DOC},Provisional Credit,,{status},{effective},A,2025-02-18",
+    ]
+    registry.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    path = tmp_path / "catalog.sqlite"
+    catalog_build.build_catalog(root, path, transcript_dir=root / "no-ocr")
+    with VersionCatalog.open(path) as catalog:
+        facts = derive_family_facts(read_family_inventory(catalog, DOC))
+    assert reasons(facts, date(2025, 4, 1))[V2] is expected

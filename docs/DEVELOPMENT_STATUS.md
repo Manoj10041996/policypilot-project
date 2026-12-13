@@ -1,6 +1,7 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-13 (Task 11 — normalization and fingerprinting: **completed**; commit
+Last verified: 2026-12-13 (corpus lifecycle eligibility: implemented on `feat/corpus-lifecycle`,
+**not committed**; see Corpus lifecycle below. Previous: 2026-12-13, Task 11 — normalization and fingerprinting: **completed**; commit
 `c0b04dc`, merged into `main` as `325683d`, pushed, CI run 49093748009 success; see Task 11 below.
 Previous: 2026-12-13, Phase 8 slice 1 — evaluation **infrastructure** complete, offline:
 commit `2aa3cf9`, merged into `main` as `4d71115`, pushed, CI run 49078945703 success; the AI
@@ -1332,6 +1333,69 @@ corpus checks above are verified locally only.
 `--all --execute` wiring; a budget above the $1.00 cap. Separately open: calculator routing for
 deadline questions without a case number, and release-aware retrieval.
 
+### Corpus lifecycle eligibility — rule set A (branch `feat/corpus-lifecycle`)
+
+Baseline lifecycle facts for every version. Approved by the user with safeguards; the eligibility
+engine's date logic is unchanged. Decisions D180–D185 replace the pilot's D151–D154.
+
+1. **`app/lifecycle/evidence.py`** (statements in documents), **`baseline.py`** (rules),
+   **`coverage.py`** and **`scripts/lifecycle_report.py`** (report).
+2. **Uncertainty:** `Evidence.PROVISIONAL`, `EligibilityDecision.provisional`, carried into the
+   answer context and spans; an answer quoting a provisional version says so.
+3. **Consumers:** the answer path derives once per process; release states add events on top of
+   the corpus facts (closes item 88's "only touched families").
+
+**Coverage at reference `799585d`** (338 versions, 364 files, all accounted):
+
+| Category | Versions | Files |
+|:--|--:|--:|
+| Confirmed | 98 | 98 |
+| Provisional | 211 | 213 |
+| Unresolved | 27 | 27 |
+| Blocked | 2 | 26 (collision copies, 20 e-mails, 2 other unidentified) |
+
+Ends: 200 open, 109 superseded (53 inferred, 35 by `Replaces`, 21 by `Supersedes`), 2 expired,
+27 unknown. Eligible on 2019-01-01: 106; 2022-01-01: 143; 2026-11-24: 200.
+
+**Unresolved (27):** 7 no effective date; 9 status stated nowhere; 5 followed by a later version
+that nothing says replaced them; 4 depend on a missing successor date; `DOP-210@v1` and
+`DOP-211@v1` dated only by the blocked collision copies.
+
+**Rules corrected after reading real results, each with a test:** a file title ("Customer
+Withdrawal of a Claim") is not a page marker; an `ARCHIVE — DO NOT USE` stamp stops that copy
+being open but not a stated ending; an untrusted row blocks only the version it names; a
+collision copy is not an "unidentified file"; a blank registry version on an identified file is
+not a missing version.
+
+**Changed test expectations** (approved rules replace D151–D154):
+
+| Test | Change |
+|:--|:--|
+| Pilot unit tests | single-source start and status are usable and provisional; two more `Supersedes` wordings are read; no statement leaves the predecessor unknown and the latest open |
+| Release leakage regression | `POL-900`, untouched by releases, is now visible from its start; a new case proves it is not visible earlier |
+| Real release replay | exact eligible sets now compared for the families the events name; a new check requires every other family to equal the baseline at every checkpoint |
+| Retrieval context guard | one field added: `provisional` (yes/no) |
+
+**Verification (2026-12-13, Windows, uncommitted tree, one step at a time):** format, lint and
+strict types pass; `pytest -m "not live and not ocr"` as 15 non-overlapping batches over all 139
+files: **2,888 passed, 11 skipped, 0 failed** of 2,899 selected (23 deselected);
+`scripts.lifecycle_report` exits 0 with every version and file accounted; catalog file and Task 19
+manifest hashes unchanged; reference clone clean. Not run: Linux CI, live and `ocr` tests, any paid
+call; no evaluation question was read by the rules or their tests.
+
+**Closure review (user-requested):** all 15 versionless registry rows that name a document are
+counted in their version's evidence and none disagrees with another source; a contradicting one
+now has tests (it makes the status conflicting or the start unknown). **Defect found and fixed:**
+an ending aimed at a list ("retire JA-1 and JA-2") blocked only one of them; coverage on the real
+corpus is unchanged by the fix. Provisional status is tested through the whole question-to-answer
+path. After the fix: format, lint and strict types pass; all unit and regression tests **2,785
+passed, 2 skipped**; the lifecycle, passage-cap and release-replay corpus tests **37 passed**.
+
+**Limits:** rules read wording, so an unusually phrased withdrawal can be missed; a wrong registry
+date or status is trusted as provisional; statements inside release documents do not end other
+baseline documents; document-version validity only (rule-level dates are still item 43).
+Nothing is persisted, and no index or full-corpus retrieval exists yet.
+
 ## 4. Decisions
 
 | # | Decision | Reason |
@@ -1516,6 +1580,12 @@ deadline questions without a case number, and release-aware retrieval.
 | D177 | NFC, spacing, curly quotes, hyphens and ellipsis are unified; a long dash beside a number or currency sign, the minus sign, case, symbols and markup are not | Never risk a number, sign or regulatory reference |
 | D178 | Equal normalized text marks duplicate candidates; identities, versions, metadata and paths are never merged | Equal extracted text is not proof of one document |
 | D179 | The readiness gate recomputes the normalization result from the catalog and compares it | A stale or edited report fails closed |
+| D180 | (replaces D151) A start both registry and document state is confirmed; one only is provisional; disputed or missing is unknown | The registry is not always correct, but one source is evidence |
+| D181 | (replaces D152) Ends stated in documents: `Supersedes` rows in the corpus wordings with a matching date, `Replaces` rows ending the replaced document's latest version, "in effect through" and dated withdrawals; two replacing documents are ambiguous | Statements are the source of truth |
+| D182 | An ending is inferred only for a registry-superseded version whose next version (same ID, title and type, no collision) has a later known start and nothing contradicts it; always provisional, with its reasoning | No date is invented |
+| D183 | (replaces D153) Open: no later version or replacement, status active or final, nothing contradicting; unidentified or unread files withhold it | A version is never assumed current |
+| D184 | (replaces D154) Only an ending aimed at a document blocks it; customers withdrawing claims, "does not replace" and "until superseded" are recorded as dismissed | The pilot's word match blocked unrelated documents |
+| D185 | Provisional evidence is usable and stays marked through to the answer | Never presented as confirmed |
 
 ## 5. Verification results
 

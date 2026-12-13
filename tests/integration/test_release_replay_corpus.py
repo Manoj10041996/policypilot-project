@@ -15,6 +15,7 @@ import pytest
 from app.ingestion.catalog_build import build_catalog
 from app.ingestion.inventory import REGISTRY_RELATIVE_PATH
 from app.lifecycle.apply import ApplyResult, apply_release
+from app.lifecycle.baseline import derive_baseline_facts, read_baseline_inventory
 from app.lifecycle.eligibility import Reason, evaluate
 from app.lifecycle.facts import BASELINE, Checkpoint
 from app.lifecycle.release_facts import state_facts
@@ -30,6 +31,8 @@ TRANSCRIPTS = Path(
     os.environ.get("POLICYPILOT_OCR_TRANSCRIPT_DIR") or PROJECT_ROOT / "artifacts" / "ocr"
 ).resolve()
 DELETED = "shared-drive/S_CPS_Disputes/Legacy/Provisional Credit Procedure FINAL.docx"
+# The documents the seven release events name. Every other family keeps its baseline facts only.
+TOUCHED = ("CPS-SOP-211@", "OB-2026-21@", "MEMO-2026-11@", "WI-031@", "DOP-211@")
 
 pytestmark = pytest.mark.skipif(
     not (REFERENCE_ROOT / REGISTRY_RELATIVE_PATH).is_file()
@@ -102,7 +105,23 @@ def test_the_versions_in_force(
 ) -> None:
     found = reasons(replay, checkpoint, as_of)
 
-    assert {key for key, reason in found.items() if reason is Reason.ELIGIBLE} == eligible
+    changed = {k for k, reason in found.items() if reason is Reason.ELIGIBLE}
+    assert {k for k in changed if k.startswith(TOUCHED)} == eligible
+
+
+@pytest.mark.parametrize("checkpoint", [0, 1, 2, 3])
+def test_releases_change_nothing_for_documents_they_do_not_name(
+    replay: Replay, checkpoint: int
+) -> None:
+    with VersionCatalog.open(replay[3]) as catalog:
+        baseline = derive_baseline_facts(read_baseline_inventory(catalog)).facts
+    for as_of in (date(2019, 1, 1), date(2026, 11, 26), date(2026, 12, 1)):
+        alone = {k: d.reason for k, d in evaluate(baseline, BASELINE, as_of).items()}
+        within = reasons(replay, checkpoint, as_of)
+        untouched = {k for k in within if not k.startswith(TOUCHED)}
+        assert untouched == {k for k in alone if not k.startswith(TOUCHED)}
+        assert {k: within[k] for k in untouched} == {k: alone[k] for k in untouched}
+        assert len(untouched) > 300
 
 
 def test_the_deleted_copy_is_gone_and_the_others_are_kept(replay: Replay) -> None:
@@ -130,5 +149,5 @@ def test_the_deleted_copy_is_gone_and_the_others_are_kept(replay: Replay) -> Non
 def test_wi_031_has_no_established_end_until_release_2_states_one(
     replay: Replay, checkpoint: int, as_of: date, reason: Reason
 ) -> None:
-    """Its registry status is blank, so the baseline cannot say it was still open (D153)."""
+    """Neither registry nor document states its status, so the baseline cannot call it open."""
     assert reasons(replay, checkpoint, as_of)["WI-031@v1"] is reason

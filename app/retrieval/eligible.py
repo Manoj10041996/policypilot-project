@@ -233,6 +233,7 @@ class ContextChunk(BaseModel):
     locator: SourceLocator | None
     occurrences: int
     occurrence_spans: tuple[ChunkSpan, ...]
+    provisional: bool = False  # the version's validity or identity is not confirmed
 
 
 class AnswerContext(BaseModel):
@@ -265,6 +266,7 @@ def build_answer_context(
                 locator=c.locator,
                 occurrences=c.occurrences,
                 occurrence_spans=c.occurrence_spans,
+                provisional=decisions[c.version_key].provisional,
             )
             for c in outcome.eligible
         ),

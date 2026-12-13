@@ -121,6 +121,7 @@ class VersionState:
     deleted: bool
     start: Start
     end: End
+    dates_provisional: bool = False  # a date fact in use rests on one source or an inference
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +141,13 @@ class EligibilityDecision:
     @property
     def doc_id(self) -> str:
         return self.state.doc_id
+
+    @property
+    def provisional(self) -> bool:
+        """The version's dates or identity are not confirmed. Never changes the decision."""
+        return (
+            self.state.dates_provisional or self.state.identity is VersionIdentityState.PROVISIONAL
+        )
 
 
 _USABLE_IDENTITY = frozenset({VersionIdentityState.CONFIRMED, VersionIdentityState.PROVISIONAL})
@@ -186,6 +194,7 @@ def lifecycle_at(facts: Iterable[LifecycleFact], checkpoint: Checkpoint) -> dict
             deleted=any(isinstance(f, VersionDeleted) for f in group),
             start=starts[key],
             end=_end(key, group, starts),
+            dates_provisional=_provisional(group),
         )
     return states
 
@@ -316,6 +325,17 @@ def _identity(group: Sequence[LifecycleFact]) -> VersionIdentityState | None:
     latest = max(f.known_at for f in assessments)
     states = {f.state for f in assessments if f.known_at == latest}
     return states.pop() if len(states) == 1 else None
+
+
+def _provisional(group: Sequence[LifecycleFact]) -> bool:
+    """Whether a start, an end or (with no end) an open end in use is provisional."""
+    dated = [f for f in group if isinstance(f, ValidityStart | ValidityEnd)]
+    if not any(isinstance(f, ValidityEnd) for f in dated):
+        return any(
+            f.evidence is Evidence.PROVISIONAL
+            for f in (*dated, *(f for f in group if isinstance(f, OpenEnd)))
+        )
+    return any(f.evidence is Evidence.PROVISIONAL for f in dated)
 
 
 def _start(group: Sequence[LifecycleFact]) -> Start:

@@ -14,7 +14,8 @@ from typing import Any, Final, Protocol
 from app.agent.documents import DocumentEvidence, retrieve_documents
 from app.core.config import ConfigurationError, Settings
 from app.ingestion.models import ParsedDocument
-from app.lifecycle.baseline import derive_family_facts, read_family_inventory
+from app.lifecycle.baseline import derive_baseline_facts, read_baseline_inventory
+from app.lifecycle.facts import LifecycleFact
 from app.prompts.select_spans import PROMPT_VERSION
 from app.retrieval.lightrag_app import build_sample_lightrag
 from app.retrieval.openai_models import (
@@ -43,7 +44,6 @@ from app.tools.regulations import LocalRegulations
 from app.tools.verified_rules import VerifiedRuleProvider
 
 # The only indexed documents: the Task 19 sample (CPS-SOP-211 versions 1 and 2).
-SAMPLE_FAMILY: Final = "CPS-SOP-211"
 SAMPLE_VERSIONS: Final = ("CPS-SOP-211@v1", "CPS-SOP-211@v2")
 SAMPLE_WORKSPACE: Final = "task19samplev2"
 SAMPLE_MANIFEST: Final = Path("artifacts/task19/manifest_v2.json")
@@ -140,6 +140,7 @@ class SettingsServices:
         self._budget: RunBudget | None = None
         self._client: Any = None
         self._selector: SpanSelector | None = None
+        self._facts: list[LifecycleFact] | None = None  # derived once: it reads the whole corpus
 
     # --- local tools --------------------------------------------------------------------------
 
@@ -210,9 +211,11 @@ class SettingsServices:
                 "the sample index is missing: see the README's sample-index prerequisite"
             )
         with VersionCatalog.open(self.settings.catalog_path) as catalog:
-            facts = derive_family_facts(read_family_inventory(catalog, SAMPLE_FAMILY)).facts
+            if self._facts is None:
+                inventory = read_baseline_inventory(catalog)
+                self._facts = list(derive_baseline_facts(inventory).facts)
             documents = {key: catalog.document(key) for key in SAMPLE_VERSIONS}
-        return _Documents(documents), list(facts)
+        return _Documents(documents), self._facts
 
     async def document_evidence(self, question: str, as_of: date) -> DocumentEvidence:
         source, facts = self._sample()
