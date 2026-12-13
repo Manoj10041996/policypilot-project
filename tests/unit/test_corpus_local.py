@@ -9,8 +9,12 @@ from typing import Any
 import pytest
 
 import scripts.ingest as ingest_module
+from app.lifecycle.apply import apply_release
 from app.retrieval.local_models import STELLA_MODEL, StellaEmbedder
 from scripts.ingest import main
+from tests.unit import release_builders as releases
+from tests.unit.async_helpers import run_async
+from tests.unit.test_build_catalog import HISTORY, page
 from tests.unit.test_corpus_execute import STATE, V1, V2, Env, manifest
 from tests.unit.test_local_models import FakeModel
 
@@ -158,3 +162,42 @@ def test_paid_and_local_are_never_mixed(
     capsys.readouterr()
     assert main(local.env.args(*LOCAL, *extra)) == 2
     assert message in capsys.readouterr().err
+
+
+def test_a_release_leaves_already_indexed_versions_as_they_were(
+    local: Local,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Release 1 deletes WI-001 v1 (the extracted one) and adds a new WI document. v2 stays
+    search-only rather than inheriting the freed place, and only the new document is extracted."""
+    assert local.execute(local.plan(capsys)["plan_hash"]) == 0
+    assert len(local.extracted) == 1
+    state_root = tmp_path / "releases"
+    release = releases.write_release(
+        tmp_path,
+        "release-01_2026-11-25",
+        [
+            releases.upsert(
+                "evt_1",
+                "WI-002",
+                1,
+                "2026-11-25",
+                "wiki/OpsWiki/new.html",
+                page("WI-002", "1", "New rule."),
+            ),
+            releases.delete("evt_2", "2026-11-25", HISTORY),
+        ],
+    )
+    run_async(apply_release(release, state_root=state_root, baseline_catalog=local.env.catalog))
+    monkeypatch.setenv("POLICYPILOT_RELEASE_DIR", str(state_root))
+
+    approved = local.plan(capsys, "--release", "1")["plan_hash"]
+    assert local.execute(approved, "--release", "1") == 0, capsys.readouterr().err
+
+    result = json.loads(capsys.readouterr().out)
+    assert result["removed"] == [V1]
+    assert result["run"]["counts"] == {"processed": 1, "skipped": 1}
+    assert sorted(manifest()) == [V2, "WI-002@v1"]
+    assert len(local.extracted) == 2

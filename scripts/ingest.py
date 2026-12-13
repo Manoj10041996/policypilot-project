@@ -68,7 +68,7 @@ from app.ingestion.catalog_build import (
     normalization_report,
     select_versions,
 )
-from app.ingestion.chunking import ChunkConfig, chunk_blocks
+from app.ingestion.chunking import ChunkConfig, chunk_blocks, config_fingerprint
 from app.ingestion.inventory import InventoryInputError
 from app.ingestion.local_plan import extraction_order
 from app.ingestion.sample_indexing import (
@@ -978,12 +978,55 @@ def _incremental(
     return increment
 
 
+def _stable_extraction(
+    args: argparse.Namespace,
+    keys: tuple[str, ...],
+    counts: dict[str, int],
+    embedding_model: str,
+    chunk_config: ChunkConfig,
+    workspace: str,
+) -> tuple[tuple[str, ...], frozenset[str]]:
+    """Versions already indexed keep how they were indexed; only the others are decided.
+
+    Choosing afresh would move the chunk limit whenever a release adds or removes a version and
+    flag untouched versions as changed. In a release run every new version of a listed family is
+    extracted; in the baseline run the limit covers what is recorded and what is still to come.
+    """
+    recorded = load_manifest(DEFAULT_INGEST_DIR / workspace / "manifest.json")
+    search_only = config_fingerprint(
+        chunk_config,
+        embedding_model=embedding_model,
+        embedding_dim=args.embedding_dim,
+        chat_model="none",
+        max_output_tokens=EXTRACTION_MAX_TOKENS,
+        reasoning_effort=None,
+        output_token_param="max_tokens",
+    )
+    kept = {k for k in keys if k in recorded and recorded[k].config_fingerprint != search_only}
+    new = tuple(k for k in keys if k not in recorded)
+    limit = (
+        args.extract_chunk_limit - sum(counts[k] for k in kept)
+        if args.release is None
+        else sum(counts[k] for k in new)
+    )
+    _, added = extraction_order(new, counts, args.extract_family, limit=max(limit, 0))
+    chosen = frozenset(kept) | added
+    in_priority, _ = extraction_order(
+        tuple(k for k in keys if k in chosen),
+        counts,
+        args.extract_family,
+        limit=sum(counts[k] for k in chosen),
+    )
+    return tuple(k for k in keys if k not in chosen) + in_priority, chosen
+
+
 def _local_run(
     args: argparse.Namespace,
     embedding_model: str,
     keys: tuple[str, ...],
     catalog_path: Path,
     chunk_config: ChunkConfig,
+    workspace: str,
 ) -> tuple[tuple[str, ...], LocalRun | None, dict[str, Any]]:
     """The run order, the local configuration and its report entry; ``None`` for a paid run."""
     local = embedding_model == STELLA_MODEL
@@ -998,8 +1041,8 @@ def _local_run(
         return keys, None, {}
     with VersionCatalog.open(catalog_path) as catalog:
         counts = {k: len(chunk_blocks(catalog.document(k), chunk_config)) for k in keys}
-    ordered, chosen = extraction_order(
-        keys, counts, args.extract_family, limit=args.extract_chunk_limit
+    ordered, chosen = _stable_extraction(
+        args, keys, counts, embedding_model, chunk_config, workspace
     )
     summary = {
         "extract_versions": len(chosen),
@@ -1057,7 +1100,7 @@ def _all_plan(
         )
     keys = selected if args.max_versions is None else selected[: args.max_versions]
     keys, local, local_summary = _local_run(
-        args, embedding_model, keys, state_catalog, chunk_config
+        args, embedding_model, keys, state_catalog, chunk_config, workspace
     )
     cap = settings.max_run_cost_usd or Decimal("0.50")
     report = build_dry_run_report(
@@ -1474,7 +1517,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     keys, removals = served_versions(
                         run_catalog, include_provisional=args.include_provisional
                     )
-                keys, local, _ = _local_run(args, embedding_model, keys, run_catalog, chunk_config)
+                keys, local, _ = _local_run(
+                    args, embedding_model, keys, run_catalog, chunk_config, args.workspace
+                )
                 execute_result, run_result = _run_execute(
                     settings,
                     keys,
