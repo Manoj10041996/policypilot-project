@@ -1,7 +1,7 @@
 # PolicyPilot — Development Status
 
-Last verified: 2026-12-13 (Task 11 — normalization and fingerprinting: implemented on
-`feat/normalize-fingerprint`, verified locally, **not committed**; see Task 11 below.
+Last verified: 2026-12-13 (Task 11 — normalization and fingerprinting: **completed**; commit
+`c0b04dc`, merged into `main` as `325683d`, pushed, CI run 49093748009 success; see Task 11 below.
 Previous: 2026-12-13, Phase 8 slice 1 — evaluation **infrastructure** complete, offline:
 commit `2aa3cf9`, merged into `main` as `4d71115`, pushed, CI run 49078945703 success; the AI
 evaluation itself has **not** been run and no answer accuracy is known; see Phase 8 below. Previous: 2026-12-12, Phase 7 — change releases, offline: merged into `main` as `076d547`,
@@ -55,9 +55,8 @@ Phase 5 added deterministic tools under `app/tools/` (case-database access, dead
 calculation, regulation evidence; D140–D150), merged and pushed (CI success on `5ad3de2`).
 Phase 6 (D155–D161, `--no-ff` merge `aa4ed5b`) adds a question-answering workflow and `scripts.ask` over them.
 A baseline lifecycle pilot derives facts for one document family, CPS-SOP-211 v1/v2 (D151–D154).
-No normalization, corpus-wide lifecycle derivation, release application, rule table, authority
-rules or bulk corpus indexing exists yet; answering is limited to the Phase 6 slice; Task 11 (normalization and fingerprinting) awaits plan approval and is
-required before any retrieval indexing.
+No corpus-wide lifecycle derivation, release application, rule table, authority
+rules or bulk corpus indexing exists yet; answering is limited to the Phase 6 slice; Task 11 (normalization and fingerprinting) is done (D176–D179).
 
 ## 2. Workspace
 
@@ -1244,7 +1243,7 @@ procedure is cited. None of these is fixed in this slice.
 
 | Blocker | Effect |
 |:--|:--|
-| Task 11 (normalization and fingerprinting) is not implemented | required before full indexing |
+| Task 11 (normalization and fingerprinting): **done** after this phase, see Task 11 below | no longer a blocker |
 | Lifecycle facts exist only for `CPS-SOP-211` and families a release touches | other versions are excluded from retrieval |
 | Full-corpus `--all --execute` is not wired and needs a budget above the $1.00 cap | 77 of 83 development questions cannot run; 109 of 117 use the document route, which holds two versions |
 | `scripts.ask` and the runner read the baseline only; no index of release content | `release_1..3` cannot be measured |
@@ -1260,7 +1259,7 @@ scripts.check` completed in one run: format, lint, strict types and tests pass; 
 11 skipped, 23 deselected** (live and `ocr`), one known FastAPI `DeprecationWarning`, about 32
 minutes. Not run: Linux CI, live and `ocr` tests, any paid call or paid evaluation.
 
-### Task 11 — Text normalization and fingerprinting (branch `feat/normalize-fingerprint`)
+### Task 11 — Text normalization and fingerprinting (completed; commit `c0b04dc` on `feat/normalize-fingerprint`, `--no-ff` merge `325683d`; pushed, CI run 49093748009 success)
 
 Original requirement: SHA-256 integrity, aliases retained, exact quote provenance preserved.
 Approved with safeguards: canonical text stays authoritative for retrieval, embeddings and
@@ -1313,8 +1312,25 @@ ran as 10 non-overlapping batches covering all 136 files, each in a fresh proces
 tests (Windows), 1 tokenizer vocabulary absent, 1 symbolic link not permitted. Not run: Linux CI,
 live and `ocr` tests, the `--all --dry-run` against the new report, any paid call.
 
-**Limits:** a long dash beside a number stays, so two copies differing only there are not matched;
-`changed` and the hashes cover extracted text only; no live or paid call was made.
+**After merge:** on `main`, format, lint and strict types pass and 202 affected unit and regression
+tests pass; the full suite was not repeated (tree identical to the branch). CI run
+[49093748009](https://github.com/Manoj10041996/policypilot-project/actions/runs/49093748009) on
+`325683d` (Ubuntu): **success**, first attempt, 2,716 passed, 106 skipped, 23 deselected; format,
+lint, types pass. pages-build-deployment run 49093746855 success. CI has no reference corpus, so the
+corpus checks above are verified locally only.
+
+**Known limitations**
+
+- A long dash beside a number or currency sign stays, so copies differing only there are not
+  matched. On this corpus normalization found no candidate beyond identical canonical text.
+- Fingerprints cover extracted text only, not comments, notes, text boxes or images.
+- Readiness recomputes the result on every `--all` run. The new real report has not been through
+  `--all --dry-run`; acceptance and refusal are covered by tests on synthetic data.
+- The `CLAUDE.md` section 9 starter-state text still says normalization does not exist.
+
+**Remaining blockers for full-corpus ingestion:** lifecycle facts for the whole corpus; the
+`--all --execute` wiring; a budget above the $1.00 cap. Separately open: calculator routing for
+deadline questions without a case number, and release-aware retrieval.
 
 ## 4. Decisions
 
@@ -2206,7 +2222,6 @@ paid call.
 | Lifecycle integration: persisted eligibility in SQLite (schema migration), and reading a release state from the retrieval filter, `scripts.ask`, the API and evaluation (release events already become facts, Phase 7) | Releases / retrieval — needs a plan and approval |
 | Change-release follow-ups: a production index of release content (paid; needs a budget, and merged entity summaries must not keep deleted text); `submission/changes_applied.md`; the `DOP-210@v2` collision and unresolved identities. `DOP-211@v2` stays blocked by decision (D167) | Releases — needs a plan and approval |
 | Authority resolution: the rule table (`[rule_from, rule_to)`, scope, correction history), precedence by authority, scope, effective dates and explicit overrides (never recency alone), and conflict detection; replaces the provisional prefix tiers (D68) | Conflict / answers — needs a plan and approval |
-| Task 11 closure: commit, merge, push and Linux CI | Awaiting approval |
 | Task 12 — scope unresolved until the original roadmap is reconciled with these task numbers (user decision 2026-12-09). Do not repeat Task 10 (metadata extraction and registry reconciliation, done); an untracked `plan-review/` note maps roadmap prompt 12 to that work | Awaiting roadmap reconciliation |
 | `.claude/settings.json`, `.claude/hooks/check_command.py`, `.claude/rules/frontend.md` (`ingestion.md` supplied 2026-12-07; `evaluation.md` committed with `27e16dd`) | When supplied by the user |
 | Private Pinecone delete-LSN diagnostic (`tests/integration/test_pinecone_delete_lsn_diagnostic.py`): deferred and unapproved; its gate `POLICYPILOT_PINECONE_DELETE_LSN_DIAGNOSTIC` must be renamed (the strict settings loader rejects unknown `POLICYPILOT_*` names) before it can run | Only if the delete-LSN design question is reopened |
@@ -2333,8 +2348,8 @@ paid call.
     evidence or a user decision supplies one. Their canonical text is stored.
 37. Authority is provisional (D68): a fixed prefix label that nothing uses for conflict
     resolution; authority rules are a later task.
-38. Normalization and fingerprinting (Task 11) are deferred and required before any retrieval
-    indexing; the catalog stores only exact canonical text.
+38. Normalization and fingerprinting (Task 11) are done (D176–D179): fingerprints are
+    recomputed for readiness, and the catalog still stores only exact canonical text.
 39. No schema migration exists yet (`user_version` 1); the extension procedure is documented
     (Task 13 item 5) but not implemented; the append-only triggers do not stop a deliberate
     `DROP TABLE`.
@@ -2514,7 +2529,6 @@ paid call.
 | Remaining test suites | `tests/integration`, `regression`, `end_to_end` | Foundation onward |
 | Claude Code settings, rules, hook | `.claude/` | Deferred; user-supplied |
 | Answer evaluation runs (runner and scorer implemented, Phase 8 slice 1; no paid or official run yet) | `app/evaluation/`, `scripts/run_evaluation.py` | Evaluation |
-| Normalization/fingerprinting (required before retrieval indexing; the version catalog exists, D62–D70) | `app/ingestion/` | Parsing/catalog |
 | Baseline lifecycle derivation (pilot only: CPS-SOP-211 v1/v2, D151–D154) and persisted eligibility (pure eligibility rules exist, D71–D80) | `app/lifecycle/`, `app/storage/` | Parsing/catalog |
 | Pinecone LightRAG adapter (implemented; verified offline and by seven live smoke tests, Task 17; merged and pushed, CI success); native Neo4j graph storage for LightRAG, with a database guard and workspace isolation (implemented and verified offline and against the live container, Task 18; merged and pushed, CI success) | `app/storage/` | Storage compatibility |
 | Indexing and retrieval; Task 19 added a two-version sample indexing path (`app/ingestion/chunking.py`, `app/ingestion/sample_indexing.py`, `app/retrieval/`, `scripts/ingest.py`; merged and pushed, CI success; no bulk indexing, no retrieval orchestration); Task 20 added offline corpus readiness (`--validate`), `--all --dry-run` planning and recoverable, failure-isolating execution of named versions (merged and pushed, CI success; full-corpus execution disabled pending Task 11, compatibility verification and budget approval); `app/knowledge_graph/` now holds code-only lineage/regulation link extraction and Neo4j storage for them (Task 18), not yet wired into retrieval; Task 21 added offline candidate retrieval, as-of enforcement and conflict resolution (`app/retrieval/models.py`, `canonical.py`, `vector.py`, `graph.py`, `eligible.py`, `conflicts.py`; merged and pushed, CI success; lifecycle decisions are injected, no real corpus wiring) | `app/retrieval/`, `scripts/ingest.py` | Indexing/retrieval |
