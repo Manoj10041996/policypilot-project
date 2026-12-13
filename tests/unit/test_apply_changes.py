@@ -277,10 +277,139 @@ def test_a_missing_baseline_catalog_is_refused(
     assert not (tmp_path / "absent.sqlite").exists()
 
 
+# --- retirement -----------------------------------------------------------------------------------
+
+WI1, DOP2, POL1 = f"{build.WIKI}@v1", f"{build.DOP}@v2", "POL-900@v1"
+
+
+def apply_two(releases: Path, state_root: Path, baseline: Path) -> ApplyResult:
+    apply(build.release_one(releases), state_root, baseline)
+    return apply(build.release_two(releases), state_root, baseline)
+
+
+@pytest.mark.parametrize(
+    ("as_of", "reason"),
+    [(date(2026, 11, 26), Reason.ELIGIBLE), (date(2026, 11, 27), Reason.RETIRED)],
+)
+def test_a_retired_version_stops_applying_on_its_date(
+    releases: Path, state_root: Path, baseline: Path, as_of: date, reason: Reason
+) -> None:
+    apply_two(releases, state_root, baseline)
+
+    assert reasons(state_root, 2, as_of)[WI1] is reason
+
+
+def test_retirement_keeps_the_text_and_the_file_for_history(
+    releases: Path, state_root: Path, baseline: Path
+) -> None:
+    apply_two(releases, state_root, baseline)
+
+    with VersionCatalog.open(state_root / "release_2" / "state.sqlite") as catalog:
+        assert "fraud referrals" in catalog.document(WI1).canonical_text
+        current = catalog.current_mapping(build.WIKI_PATH)
+        assert current is not None and current.version_key == WI1
+    # Before the retirement is known: the wiki page states no status, so its end is unknown.
+    assert reasons(state_root, 2, date(2026, 11, 26), Checkpoint(1))[WI1] is Reason.END_UNKNOWN
+
+
+# --- deletion -------------------------------------------------------------------------------------
+
+
+def test_a_delete_without_a_document_id_is_resolved_by_its_path(
+    releases: Path, state_root: Path, baseline: Path
+) -> None:
+    result = apply_two(releases, state_root, baseline)
+
+    deletion = result.events[2]
+    assert (deletion.action, deletion.version_key) == ("DELETE", DOP2)
+    with VersionCatalog.open(state_root / "release_2" / "state.sqlite") as catalog:
+        gone = catalog.path_history(build.DOP_COPY)
+        assert [m.close_reason for m in gone] == [CloseReason.REMOVED_FROM_PATH]
+        assert catalog.current_mapping(build.DOP_COPY) is None
+        assert catalog.current_mapping(build.DOP_OFFICIAL) is not None
+
+
+def test_deleting_one_copy_does_not_lift_the_identity_collision(
+    releases: Path, state_root: Path, baseline: Path
+) -> None:
+    apply_two(releases, state_root, baseline)
+
+    assert reasons(state_root, 2, date(2026, 11, 27))[DOP2] is Reason.IDENTITY_COLLISION
+
+
+def test_deleting_the_only_copy_removes_the_version_as_evidence(
+    releases: Path, state_root: Path, baseline: Path
+) -> None:
+    directory = build.write_release(
+        releases,
+        "release-01_2026-11-25",
+        [build.delete("e1", "2026-11-25", build.POLICY_PATH)],
+    )
+
+    apply(directory, state_root, baseline)
+
+    day = date(2025, 6, 1)  # before the deletion: history does not bring it back
+    assert reasons(state_root, 1, day)[POL1] is Reason.NO_AVAILABLE_SOURCE
+    assert reasons(state_root, 1, day, BASELINE)[POL1] is Reason.ELIGIBLE
+
+
+def test_a_delete_naming_a_version_deletes_every_location_of_it(
+    releases: Path, state_root: Path, baseline: Path
+) -> None:
+    event = {**build.delete("e1", "2026-11-25", build.DOP_COPY), "doc_id": build.DOP, "version": 2}
+
+    apply(one_event(releases, event), state_root, baseline)
+
+    assert reasons(state_root, 1, date(2026, 11, 25))[DOP2] is Reason.DELETED
+    with VersionCatalog.open(state_root / "release_1" / "state.sqlite") as catalog:
+        assert catalog.current_mapping(build.DOP_COPY) is None
+        assert catalog.current_mapping(build.DOP_OFFICIAL) is None
+
+
+@pytest.mark.parametrize(
+    ("event", "message"),
+    [
+        pytest.param(
+            build.delete("e1", "2026-11-25", "wiki/lib/absent.html"),
+            "holds nothing",
+            id="delete of an unknown path",
+        ),
+        pytest.param(
+            build.delete("e1", "2026-12-25", build.POLICY_PATH),
+            "future",
+            id="future-dated delete",
+        ),
+        pytest.param(
+            {
+                **build.delete("e1", "2026-11-25", build.POLICY_PATH),
+                "doc_id": build.WIKI,
+                "version": 1,
+            },
+            "does not hold",
+            id="delete naming another version",
+        ),
+        pytest.param(
+            build.retire("e1", build.WIKI, 1, "2026-11-27", build.POLICY_PATH),
+            "does not hold",
+            id="retire of another path",
+        ),
+        pytest.param(
+            build.retire("e1", build.WIKI, 7, "2026-11-27", build.WIKI_PATH),
+            "does not hold",
+            id="retire of an unknown version",
+        ),
+    ],
+)
+def test_an_unclear_retirement_or_deletion_rejects_the_release(
+    releases: Path, state_root: Path, baseline: Path, event: dict[str, object], message: str
+) -> None:
+    with pytest.raises(ApplyError, match=message):
+        apply(one_event(releases, event), state_root, baseline)
+
+    assert published(state_root) == []
+
+
 # --- a version delivered again under a new event ------------------------------------------------
-
-
-POL1 = "POL-900@v1"
 
 
 def policy_again(event_id: str, **extra: object) -> dict[str, object]:
@@ -306,3 +435,14 @@ def test_a_repeat_delivery_cannot_add_a_supersession(
 
     with pytest.raises(ApplyError, match="already exists"):
         apply(one_event(releases, event), state_root, baseline)
+
+
+def test_a_version_deleted_by_name_does_not_come_back(
+    releases: Path, state_root: Path, baseline: Path
+) -> None:
+    named = {**build.delete("e1", "2026-11-25", build.POLICY_PATH), "doc_id": "POL-900"}
+    apply(one_event(releases, {**named, "version": 1}), state_root, baseline)
+    second = one_event(releases, policy_again("e2"), "release-02_2026-11-27")
+
+    with pytest.raises(ApplyError, match="was deleted"):
+        apply(second, state_root, baseline)

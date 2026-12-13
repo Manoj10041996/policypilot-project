@@ -193,11 +193,14 @@ def _apply_events(
         AppliedRelease(release=release.number, name=release.name, digest=release.digest)
     )
     results = []
+    key: str | None
     for line, event in enumerate(release.events, start=1):
         if event.action is ReleaseAction.UPSERT:
             key, outcome, notes = _upsert(catalog, release, event, recorded_at)
+        elif event.action is ReleaseAction.RETIRE:
+            key, outcome, notes = _retire(catalog, release, event, recorded_at)
         else:
-            raise ApplyError(f"{event.event_id}: {event.action.value} is not supported")
+            key, outcome, notes = _delete(catalog, release, event, recorded_at)
         catalog.add_release_event(
             StoredReleaseEvent(
                 event_id=event.event_id,
@@ -267,6 +270,12 @@ def _upsert(
             f"{event.event_id}: supersedes {event.supersedes.key}, which is not in the catalog"
         )
     existing = catalog.version(key)
+    if any(
+        e.action == ReleaseAction.DELETE.value
+        and ReleaseEvent.model_validate_json(e.event_json).version_key == key
+        for e in catalog.release_events()
+    ):
+        raise ApplyError(f"{event.event_id}: {key} was deleted and cannot be delivered again")
     new_supersession = event.supersedes is not None and event.supersedes.key not in {
         link.to_key for link in catalog.lineage(key)
     }
@@ -315,6 +324,50 @@ def _upsert(
             )
         )
     return key, "applied", notes
+
+
+def _retire(
+    catalog: VersionCatalog, release: Release, event: ReleaseEvent, recorded_at: str
+) -> tuple[str, str, tuple[str, ...]]:
+    key = event.version_key
+    assert key is not None
+    occupant = catalog.current_mapping(event.target_path)
+    if occupant is None or occupant.version_key != key:
+        raise ApplyError(f"{event.event_id}: {event.target_path} does not hold {key}")
+    _record_event(catalog, release, event, recorded_at)
+    return key, "applied", ("history is kept: the text and the file stay in the catalog",)
+
+
+def _delete(
+    catalog: VersionCatalog, release: Release, event: ReleaseEvent, recorded_at: str
+) -> tuple[str | None, str, tuple[str, ...]]:
+    """Remove what is at the path; an event that names a version removes all of that version."""
+    emitted = datetime.fromisoformat(event.emitted_at).date()
+    if event.effective_from > emitted:
+        raise ApplyError(f"{event.event_id}: a future-dated DELETE is not supported")
+    occupant = catalog.current_mapping(event.target_path)
+    if occupant is None:
+        raise ApplyError(f"{event.event_id}: {event.target_path} holds nothing to delete")
+    named, key = event.version_key, occupant.version_key
+    if named is not None and named != key:
+        raise ApplyError(f"{event.event_id}: {event.target_path} does not hold {named}")
+
+    _record_event(catalog, release, event, recorded_at)
+    if named is None:
+        paths = [event.target_path]
+    else:
+        paths = [m.path for m in catalog.mappings_for(named) if m.closed_by_event is None]
+    for path in paths:
+        catalog.remove_path(path, event.event_id)
+    if key is None:
+        return None, "applied", ("the file had no version identity",)
+    left = sum(m.closed_by_event is None for m in catalog.mappings_for(key))
+    notes = [f"{len(paths)} location(s) removed, {left} left for {key}"]
+    stored = catalog.version(key)
+    assert stored is not None
+    if left and stored.record.identity_state is VersionIdentityState.COLLISION:
+        notes.append(f"{key} stays blocked: its identity collision is not reassessed")
+    return key, "applied", tuple(notes)
 
 
 def _stated(metadata: DocumentMetadata, field: MetadataField) -> set[str]:

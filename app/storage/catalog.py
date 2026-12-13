@@ -672,6 +672,17 @@ class VersionCatalog:
         assert cursor.lastrowid is not None
         return cursor.lastrowid
 
+    def remove_path(self, path: str, event_id: str) -> None:
+        """Close the open mapping at ``path`` because a release removed what was there."""
+        self._require_transaction()
+        cursor = self.connection.execute(
+            "UPDATE path_mappings SET closed_by_event = ?, close_reason = ? "
+            "WHERE path = ? AND closed_by_event IS NULL",
+            (event_id, CloseReason.REMOVED_FROM_PATH.value, path),
+        )
+        if cursor.rowcount != 1:
+            raise CatalogError(f"{path}: no open mapping to remove")
+
     def record_issue(self, event_id: str, issue: Issue, file_id: int | None) -> int:
         self._require_transaction()
         cursor = self.connection.execute(

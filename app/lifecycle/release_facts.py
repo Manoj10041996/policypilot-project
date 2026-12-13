@@ -15,8 +15,10 @@ from app.lifecycle.facts import (
     LifecycleFact,
     OpenEnd,
     SourceAttached,
+    SourceRemoved,
     ValidityEnd,
     ValidityStart,
+    VersionDeleted,
     VersionRecorded,
 )
 from app.lifecycle.releases import ReleaseAction, ReleaseEvent
@@ -109,6 +111,36 @@ def _event_facts(
         facts.append(
             SourceAttached(
                 fact_id=f"source:{row.event_id}",
+                known_at=known_at,
+                basis=basis,
+                version_key=key,
+                source_id=row.path,
+            )
+        )
+    elif event.action is ReleaseAction.RETIRE:
+        facts.append(
+            ValidityEnd(
+                fact_id=f"retired:{row.event_id}",
+                known_at=known_at,
+                basis=basis,
+                version_key=key,
+                cause=EndCause.RETIRED,
+                ends_on=event.effective_from,
+            )
+        )
+    elif event.version_key is not None:  # a DELETE that names the version: all of it goes
+        facts.append(
+            VersionDeleted(
+                fact_id=f"deleted:{row.event_id}",
+                known_at=known_at,
+                basis=basis,
+                version_key=key,
+            )
+        )
+    else:  # a DELETE of one path: only that copy goes
+        facts.append(
+            SourceRemoved(
+                fact_id=f"removed:{row.event_id}",
                 known_at=known_at,
                 basis=basis,
                 version_key=key,
