@@ -187,12 +187,14 @@ class SettingsServices:
         allow_paid: bool = False,
         usage_log: Path = USAGE_LOG,
         persist_budget: bool = False,
+        use_graph: bool = True,
     ) -> None:
         self.settings = settings
         self._allow_paid = allow_paid
         self._usage_log = usage_log
         # A long-lived server keeps one ledger, so a restart must not reset what it may spend.
         self._persist_budget = persist_budget
+        self._use_graph = use_graph  # off only to measure what the graph adds
         self._budget: RunBudget | None = None
         self._client: Any = None
         self._selector: SpanSelector | None = None
@@ -326,6 +328,8 @@ class SettingsServices:
     ) -> list[dict[str, Any]]:
         """Chunks the code-built graph points to, from the documents the question names and
         those of the nearest chunks. A workspace with no built graph yields nothing."""
+        if not self._use_graph:
+            return []
         hits = await rag.chunks_vdb.query(question, GRAPH_SEED_HITS, vector)
         seeds = set(named_documents(question, source.known_documents))
         seeds |= {str(h.get("full_doc_id", "")).partition("@")[0] for h in hits} - {""}

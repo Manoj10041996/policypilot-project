@@ -19,6 +19,7 @@ IMPORT_PATTERN = re.compile(
 # not production code (API, agent, retrieval, generation, ingestion) and are not scanned here.
 EVALUATION_ENTRY_POINTS = frozenset(
     {
+        "compare_retrieval.py",
         "compare_selectors.py",
         "run_embedding_eval.py",
         "run_evaluation.py",

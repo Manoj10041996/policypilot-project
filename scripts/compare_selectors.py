@@ -30,6 +30,7 @@ from app.core.config import ConfigurationError, load_settings
 from app.core.structured_logging import configure_logging
 from app.evaluation.dataset import DatasetError, load_dataset
 from app.evaluation.gold import load_answer_keys
+from app.evaluation.index_comparison import LEDGER, measurement_cap
 from app.evaluation.selector_comparison import (
     SharedEvidence,
     blind_rows,
@@ -45,6 +46,18 @@ QUESTIONS: Final = Path("eval") / "questions_public.jsonl"
 SPLIT_PATH: Final = Path("app/evaluation/splits/public_v1.json")
 OUTPUT: Final = Path("artifacts/selectors")
 SEED: Final = 20261213
+
+
+def _tokens(ledger: Path) -> tuple[int, int]:
+    """Provider-reported tokens of the settled chat requests so far."""
+    if not ledger.is_file():
+        return 0, 0
+    rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line]
+    settled = [r for r in rows if r["kind"] == "chat" and r.get("actual_cost") is not None]
+    return (
+        sum(int(r["input_tokens"] or 0) for r in settled),
+        sum(int(r["output_tokens"] or 0) for r in settled),
+    )
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -67,14 +80,22 @@ def _run(args: argparse.Namespace) -> int:
     run_dir = OUTPUT / f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:6]}"
     run_dir.mkdir(parents=True)
     names = ("local", "paid") if args.paid else ("local",)
+    paid_settings = settings
+    if args.paid:
+        paid_settings = settings.model_copy(
+            update={"max_run_cost_usd": measurement_cap(settings.max_run_cost_usd)}
+        )
     real = {
         name: SettingsServices(
-            settings.model_copy(update={"selector": name}),
+            paid_settings.model_copy(update={"selector": name}),
             allow_paid=name == "paid",
-            usage_log=run_dir / f"usage_{name}.jsonl",
+            # one ledger for the whole approved measurement; the local model writes nothing
+            usage_log=LEDGER if name == "paid" else run_dir / "usage_local.jsonl",
+            persist_budget=name == "paid",
         )
         for name in names
     }
+    spent_before = load_total_spent(LEDGER)
     cache: dict[tuple[str, date], Any] = {}
     shared = {
         name: SharedEvidence(real["local"], cache, service.selector)
@@ -87,10 +108,14 @@ def _run(args: argparse.Namespace) -> int:
             item = inputs[identifier]
             request = AskRequest.model_validate({"question": item.question, "as_of": item.as_of})
             for name in names:
+                before = _tokens(LEDGER)
                 started = time.perf_counter()
                 response = await answer_question(request, shared[name], today=date.today())
+                after = _tokens(LEDGER)
                 results.append(
                     {
+                        "input_tokens": after[0] - before[0] if name == "paid" else None,
+                        "output_tokens": after[1] - before[1] if name == "paid" else None,
                         "id": identifier,
                         "model": name,
                         "seconds": round(time.perf_counter() - started, 2),
@@ -120,7 +145,9 @@ def _run(args: argparse.Namespace) -> int:
             "refused": sum(r["response"]["refused"] for r in mine),
             "cited_an_expected_version": cited,
             "median_seconds": statistics.median(r["seconds"] for r in mine),
-            "cost_usd": str(load_total_spent(run_dir / f"usage_{name}.jsonl")),
+            "cost_usd": "0" if name == "local" else str(load_total_spent(LEDGER) - spent_before),
+            "input_tokens": sum(r["input_tokens"] or 0 for r in mine),
+            "output_tokens": sum(r["output_tokens"] or 0 for r in mine),
         }
     (run_dir / "metrics.json").write_text(json.dumps(metrics, indent=2), encoding="utf-8")
     if args.paid:
