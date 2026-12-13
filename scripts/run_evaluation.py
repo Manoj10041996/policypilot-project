@@ -127,6 +127,7 @@ def _configuration(settings: Settings, *, allow_paid: bool) -> dict[str, Any]:
         "chat_model": settings.chat_model,
         "embedding_model": settings.embedding_model,
         "document_index": settings.document_index,
+        "selector": settings.selector,
         "release": settings.release,
         "prompt_version": PROMPT_VERSION,
         "max_agent_steps": settings.max_agent_steps,

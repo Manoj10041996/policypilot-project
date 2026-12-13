@@ -50,6 +50,7 @@ EMBEDDING_PRICES: Final[Mapping[str, Decimal]] = {
 CHAT_PRICES: Final[Mapping[str, tuple[Decimal, Decimal]]] = {
     "gpt-6.1-terra": (Decimal("1.00"), Decimal("5.00")),
     "policypilot-extract": (Decimal("0"), Decimal("0")),  # local Ollama model
+    "policypilot-select": (Decimal("0"), Decimal("0")),  # local Ollama model
 }
 
 

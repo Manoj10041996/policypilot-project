@@ -1,0 +1,6 @@
+# The local passage selector: the same qwen3.5:4b with room for a full prompt.
+#   ollama create policypilot-select -f docker/ollama/Modelfile.select
+FROM qwen3.5:4b
+PARAMETER num_ctx 16384
+PARAMETER temperature 0
+PARAMETER presence_penalty 0

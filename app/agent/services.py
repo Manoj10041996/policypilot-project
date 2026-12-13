@@ -28,7 +28,13 @@ from app.lifecycle.facts import Checkpoint, LifecycleFact
 from app.lifecycle.release_facts import state_checkpoint, state_facts
 from app.prompts.select_spans import PROMPT_VERSION
 from app.retrieval.lightrag_app import build_sample_lightrag
-from app.retrieval.local_models import STELLA_MODEL, StellaEmbedder, stella_embedding_func
+from app.retrieval.local_models import (
+    STELLA_MODEL,
+    LocalSelector,
+    StellaEmbedder,
+    ollama_url,
+    stella_embedding_func,
+)
 from app.retrieval.openai_models import (
     CHAT_PRICES,
     EMBEDDING_PRICES,
@@ -235,6 +241,13 @@ class SettingsServices:
         return self._client, self._budget
 
     def selector(self) -> SpanSelector:
+        if self._selector is None and self.settings.selector == "local":
+            from openai import AsyncOpenAI
+
+            local = AsyncOpenAI(
+                base_url=ollama_url(self.settings.ollama_url), api_key="ollama", max_retries=0
+            )
+            self._selector = LocalSelector(local, timeout=self.settings.request_timeout_seconds)
         if self._selector is None:
             client, budget = self._paid()
             model = self.settings.chat_model

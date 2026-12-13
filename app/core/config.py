@@ -164,6 +164,12 @@ class Settings(BaseSettings):
         None, validation_alias="POLICYPILOT_MAX_RUN_COST_USD"
     )
 
+    # Who chooses passages: the paid chat model, or the local Ollama model (free, on loopback).
+    selector: Literal["paid", "local"] = Field("paid", validation_alias="POLICYPILOT_SELECTOR")
+    ollama_url: str = Field(
+        "http://127.0.0.1:11434", max_length=200, validation_alias="POLICYPILOT_OLLAMA_URL"
+    )
+
     # Whether POST /ask may make paid model calls. The run budget then covers one server process.
     api_allow_paid: bool = Field(False, validation_alias="POLICYPILOT_API_ALLOW_PAID")
 

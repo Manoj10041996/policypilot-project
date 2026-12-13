@@ -27,7 +27,14 @@ _BATCH: Final = 16
 # An Ollama model derived from qwen3.5:4b with a bounded context (docker-free, local only).
 EXTRACTION_MODEL: Final = "policypilot-extract"
 EXTRACTION_MAX_TOKENS: Final = 3000
-_LOOPBACK: Final = re.compile(r"http://(?:127\.0\.0\.1|localhost)(?::\d{1,5})?/?")
+# The same base model with a 16,384-token context: a full selection prompt is about 7,000.
+SELECTOR_MODEL: Final = "policypilot-select"
+SELECTOR_MAX_TOKENS: Final = 500
+_SELECTOR_MAX_CHARS: Final = 48_000  # beyond this the context could be cut without notice
+# This machine, including as seen from a container on it.
+_LOOPBACK: Final = re.compile(
+    r"http://(?:127\.0\.0\.1|localhost|host\.docker\.internal)(?::\d{1,5})?/?"
+)
 
 
 class LocalModelError(RuntimeError):
@@ -131,3 +138,34 @@ def local_extraction_func(client: Any, *, timeout: float) -> Callable[..., Any]:
         return str(content)
 
     return extract
+
+
+class LocalSelector:
+    """Chooses passage ids with a local model, under the same contract as the paid selector."""
+
+    def __init__(self, client: Any, *, timeout: float) -> None:
+        self._client = client
+        self._timeout = timeout
+
+    async def select(self, system: str, user: str) -> str:
+        if len(system) + len(user) > _SELECTOR_MAX_CHARS:
+            raise LocalModelError("the prompt is too long for the local model's context")
+        try:
+            reply = await asyncio.wait_for(
+                self._client.chat.completions.create(
+                    model=SELECTOR_MODEL,
+                    messages=[
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": user},
+                    ],
+                    max_tokens=SELECTOR_MAX_TOKENS,
+                    temperature=0,
+                    reasoning_effort="none",
+                    response_format={"type": "json_object"},
+                ),
+                self._timeout,
+            )
+            content = reply.choices[0].message.content
+        except Exception as error:  # noqa: BLE001 - reported once; never sent anywhere else
+            raise LocalModelError(f"local selection failed ({type(error).__name__})") from error
+        return str(content or "")

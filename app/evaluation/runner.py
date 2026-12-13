@@ -31,6 +31,7 @@ from app.evaluation.dataset import QuestionInput
 from app.evaluation.records import RunRecord, RunStatus, Usage
 from app.lifecycle.apply import STATE_FILE, state_dir
 from app.lifecycle.release_facts import served_versions
+from app.retrieval.local_models import STELLA_MODEL
 from app.retrieval.openai_models import BudgetError, chat_cost, embedding_cost
 from app.schemas.query import AskRequest
 from app.storage.catalog import VersionCatalog
@@ -159,11 +160,14 @@ def estimate_ceiling(settings: Settings, questions: int) -> Decimal:
     Every question is assumed to use every retry with a full prompt, plus one availability probe.
     It is an estimate, not a guarantee; ``RunBudget`` enforces the cap call by call.
     """
-    if settings.chat_model is None:
-        raise ConfigurationError("POLICYPILOT_CHAT_MODEL must be set for paid calls")
-    per_try = chat_cost(settings.chat_model, 10_000, MAX_SELECTION_TOKENS) + embedding_cost(
-        SAMPLE_EMBEDDING_MODEL, 1_000
+    paid_embedding = (
+        settings.document_index is None or select_index(settings).embedding_model != STELLA_MODEL
     )
+    per_try = embedding_cost(SAMPLE_EMBEDDING_MODEL, 1_000) if paid_embedding else Decimal("0")
+    if settings.selector == "paid":
+        if settings.chat_model is None:
+            raise ConfigurationError("POLICYPILOT_CHAT_MODEL must be set for paid calls")
+        per_try += chat_cost(settings.chat_model, 10_000, MAX_SELECTION_TOKENS)
     return (questions * (1 + settings.max_retries) + 2) * per_try
 
 
