@@ -87,8 +87,13 @@ class Services(Protocol):
 class _Documents:
     """Canonical text of the indexed versions only, read once from the catalog."""
 
-    def __init__(self, documents: dict[str, ParsedDocument]) -> None:
+    def __init__(
+        self,
+        documents: dict[str, ParsedDocument],
+        supersedes: frozenset[tuple[str, str]] = frozenset(),
+    ) -> None:
         self._documents = documents
+        self.supersedes = supersedes
 
     def holds(self, key: str) -> bool:
         return key in self._documents
@@ -246,11 +251,13 @@ class SettingsServices:
                 self._facts = list(facts)
             if self._documents is None or self._documents[0] != selection:
                 texts = {}
+                links: set[tuple[str, str]] = set()
                 for key in selection.keys:
                     version = catalog.version(key)
                     if version is not None and version.text_id is not None:
                         texts[key] = catalog.text_document(version.text_id)
-                self._documents = (selection, _Documents(texts))
+                        links.update((x.from_key, x.to_key) for x in catalog.lineage(key))
+                self._documents = (selection, _Documents(texts, frozenset(links)))
         return self._documents[1], self._facts, selection
 
     async def document_evidence(self, question: str, as_of: date) -> DocumentEvidence:
@@ -301,7 +308,7 @@ class SettingsServices:
                     query_embedding=vector,
                     checkpoint=Checkpoint(settings.release),
                 )
-                return replace(found, scope=selection.scope)
+                return replace(found, scope=selection.scope, supersedes=source.supersedes)
             finally:
                 await rag.finalize_storages()
         except (ConfigurationError, BudgetError):

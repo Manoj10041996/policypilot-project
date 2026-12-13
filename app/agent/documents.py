@@ -5,12 +5,12 @@ canonical text of versions the source holds, so the source also bounds which doc
 be answered from.
 """
 
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Final
 
-from app.lifecycle.eligibility import evaluate
+from app.lifecycle.eligibility import EligibilityDecision, evaluate
 from app.lifecycle.facts import BASELINE, Checkpoint, LifecycleFact
 from app.retrieval.canonical import CanonicalSource
 from app.retrieval.eligible import (
@@ -31,6 +31,11 @@ class DocumentEvidence:
     context: AnswerContext
     source: CanonicalSource
     scope: str = "the indexed documents"  # what could have been searched
+    # What precedence may be judged with: the same decisions that chose the evidence, and the
+    # catalog's recorded supersessions as (superseding key, superseded key).
+    decisions: Mapping[str, EligibilityDecision] = field(default_factory=dict)
+    checkpoint: Checkpoint = BASELINE
+    supersedes: frozenset[tuple[str, str]] = frozenset()
 
 
 async def retrieve_documents(
@@ -54,4 +59,4 @@ async def retrieve_documents(
         fetch, decisions, as_of, checkpoint=checkpoint, k=TOP_K, limits=LIMITS
     )
     context = build_answer_context(found.eligible, decisions, as_of, checkpoint=checkpoint)
-    return DocumentEvidence(context, source)
+    return DocumentEvidence(context, source, decisions=decisions, checkpoint=checkpoint)

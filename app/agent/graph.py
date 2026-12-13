@@ -13,6 +13,7 @@ from typing import Any, Final, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from app.agent.documents import DocumentEvidence
 from app.agent.plan import QueryPlan, Route, plan_question
 from app.agent.services import Services
 from app.core.dates import ResolvedAsOf, resolve_as_of
@@ -26,6 +27,7 @@ from app.generation.answers import (
     refusal,
     scenario_answer,
 )
+from app.generation.precedence import adjudicate
 from app.generation.rule_quotes import SECTIONS
 from app.generation.selection import MalformedSelectionError, parse_selection
 from app.generation.spans import (
@@ -59,6 +61,7 @@ class State(TypedDict, total=False):
     spans: tuple[EvidenceSpan, ...]  # the part of it the model is offered
     regulations: tuple[RegulationEvidence, ...]
     source: CanonicalSource | None
+    documents_evidence: DocumentEvidence | None
     left_out: LeftOut
     scope: str
     attempts: int
@@ -215,6 +218,7 @@ def build_graph(services: Services, today: date) -> Any:
             "resolved": resolved,
             "regulations": (),
             "source": evidence.source,
+            "documents_evidence": evidence,
             **offer(
                 {
                     "resolved": resolved,
@@ -264,9 +268,37 @@ def build_graph(services: Services, today: date) -> Any:
             return {"response": no_answer(RefusalReason.NOT_COVERED, why, resolved, left_out)}
         # Over everything eligible: the prompt limit must not hide a disagreement.
         conflicts = find_conflicts(accepted, state["eligible"])
+        notes: tuple[str, ...] = ()
+        evidence = state.get("documents_evidence")
+        if conflicts and evidence is not None:
+            outcome = adjudicate(
+                state["request"].question,
+                accepted,
+                conflicts,
+                source=evidence.source,
+                decisions=evidence.decisions,
+                as_of=resolved.as_of,
+                checkpoint=evidence.checkpoint,
+                supersedes=evidence.supersedes,
+            )
+            conflicts, accepted, notes = outcome.unresolved, outcome.quoted, outcome.notes
+            if not conflicts and not accepted:
+                return {
+                    "response": no_answer(
+                        RefusalReason.NOT_COVERED,
+                        "The passages found state periods for other products than the one asked "
+                        "about.",
+                        resolved,
+                        left_out,
+                    )
+                }
         if conflicts:
             return {"response": conflict_answer(conflicts, resolved, left_out)}
-        return {"response": quoted_answer(accepted, resolved, state["regulations"], left_out)}
+        return {
+            "response": quoted_answer(
+                accepted, resolved, state["regulations"], left_out, notes=notes
+            )
+        }
 
     def route(state: State) -> str:
         return state["plan"].route.value

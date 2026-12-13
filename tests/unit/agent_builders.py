@@ -4,6 +4,7 @@ fake model and vector store. The SQL, deadline, rule-verification and eligibilit
 
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -178,6 +179,7 @@ class FixtureServices:
         self.model = selector or FakeSelector('{"span_ids": []}')
         self.documents = documents or {}
         self.facts = facts or []
+        self.supersedes: frozenset[tuple[str, str]] = frozenset()  # recorded lineage
         self.database_path = create_database(
             tmp_path / "cases.sqlite",
             extra_sql=(
@@ -203,9 +205,10 @@ class FixtureServices:
         return RegulationRetriever(self.local_regulations())
 
     async def document_evidence(self, question: str, as_of: date) -> DocumentEvidence:
-        return await retrieve_documents(
+        found = await retrieve_documents(
             VectorStore(self.documents), Catalog(self.documents), self.facts, question, as_of
         )
+        return replace(found, supersedes=self.supersedes)
 
     def selector(self) -> SpanSelector:
         return self.model

@@ -403,6 +403,7 @@ def quoted_answer(
     resolved: ResolvedAsOf,
     regulations: Sequence[RegulationEvidence],
     left_out: LeftOut,
+    notes: Sequence[str] = (),
 ) -> AnswerResponse:
     """The accepted passages, word for word, each under its source."""
     lines = [f"The evidence in force on {resolved.as_of} states:"]
@@ -434,6 +435,7 @@ def quoted_answer(
         )
     if citations:
         lines.append("Procedure quotes state bank practice, not legal limits.")
+    lines += notes
     return _answered(
         "\n\n".join(lines) + _provisional_note(quoted) + left_out.note(),
         resolved,
