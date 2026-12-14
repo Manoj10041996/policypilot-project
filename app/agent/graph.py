@@ -40,6 +40,7 @@ from app.generation.spans import (
 from app.generation.validation import find_conflicts, validate_selection
 from app.prompts.select_spans import selection_prompt
 from app.retrieval.canonical import CanonicalSource
+from app.retrieval.local_models import LocalModelError
 from app.retrieval.openai_models import IncompleteChatResponseError, TransientAPIError
 from app.schemas.answer import AnswerResponse, RefusalReason
 from app.schemas.query import AskRequest
@@ -238,6 +239,7 @@ def build_graph(services: Services, today: date) -> Any:
             TimeoutError,
             TransientAPIError,
             IncompleteChatResponseError,
+            LocalModelError,
             MalformedSelectionError,
         ):
             selected = None

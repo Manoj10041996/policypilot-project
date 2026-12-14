@@ -11,6 +11,7 @@ from langsmith import utils as langsmith_utils
 
 from app.core.config import ConfigurationError
 from app.core.dates import AsOfSource
+from app.retrieval.local_models import LocalModelError
 from app.retrieval.openai_models import BudgetExceededError, TransientAPIError
 from app.schemas.answer import AnswerResponse, RefusalReason, ToolName
 from app.tools.case_db import CaseDataError
@@ -242,7 +243,12 @@ class Failing(FakeSelector):
 
 
 @pytest.mark.parametrize(
-    "selector", [Failing(TransientAPIError("secret detail")), Failing(delay=5)]
+    "selector",
+    [
+        Failing(TransientAPIError("secret detail")),
+        Failing(LocalModelError("secret detail")),
+        Failing(delay=5),
+    ],
 )
 def test_a_failing_or_slow_model_ends_in_a_refusal(tmp_path: Path, selector: Failing) -> None:
     selector.calls.clear()
