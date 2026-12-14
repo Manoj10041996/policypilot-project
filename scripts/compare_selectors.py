@@ -16,10 +16,10 @@ import csv
 import json
 import statistics
 import sys
-import time
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Final
 
@@ -33,6 +33,7 @@ from app.evaluation.gold import load_answer_keys
 from app.evaluation.index_comparison import LEDGER, measurement_cap
 from app.evaluation.selector_comparison import (
     SharedEvidence,
+    TimedSelector,
     blind_rows,
     choose,
     pick_questions,
@@ -58,6 +59,10 @@ def _tokens(ledger: Path) -> tuple[int, int]:
         sum(int(r["input_tokens"] or 0) for r in settled),
         sum(int(r["output_tokens"] or 0) for r in settled),
     )
+
+
+def _same(selector: TimedSelector) -> TimedSelector:
+    return selector
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -97,9 +102,10 @@ def _run(args: argparse.Namespace) -> int:
     }
     spent_before = load_total_spent(LEDGER)
     cache: dict[tuple[str, date], Any] = {}
+    timers = {name: TimedSelector(service.selector) for name, service in real.items()}
     shared = {
-        name: SharedEvidence(real["local"], cache, service.selector)
-        for name, service in real.items()
+        name: SharedEvidence(real["local"], cache, partial(_same, timer))
+        for name, timer in timers.items()
     }
 
     async def answer_all() -> list[dict[str, Any]]:
@@ -109,7 +115,7 @@ def _run(args: argparse.Namespace) -> int:
             request = AskRequest.model_validate({"question": item.question, "as_of": item.as_of})
             for name in names:
                 before = _tokens(LEDGER)
-                started = time.perf_counter()
+                spent_in_model = timers[name].seconds
                 response = await answer_question(request, shared[name], today=date.today())
                 after = _tokens(LEDGER)
                 results.append(
@@ -118,7 +124,7 @@ def _run(args: argparse.Namespace) -> int:
                         "output_tokens": after[1] - before[1] if name == "paid" else None,
                         "id": identifier,
                         "model": name,
-                        "seconds": round(time.perf_counter() - started, 2),
+                        "seconds": round(timers[name].seconds - spent_in_model, 2),
                         "response": response.model_dump(mode="json"),
                     }
                 )
@@ -144,7 +150,7 @@ def _run(args: argparse.Namespace) -> int:
             "answered": sum(not r["response"]["refused"] for r in mine),
             "refused": sum(r["response"]["refused"] for r in mine),
             "cited_an_expected_version": cited,
-            "median_seconds": statistics.median(r["seconds"] for r in mine),
+            "median_selection_seconds": statistics.median(r["seconds"] for r in mine),
             "cost_usd": "0" if name == "local" else str(load_total_spent(LEDGER) - spent_before),
             "input_tokens": sum(r["input_tokens"] or 0 for r in mine),
             "output_tokens": sum(r["output_tokens"] or 0 for r in mine),

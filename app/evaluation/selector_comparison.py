@@ -7,6 +7,7 @@ that hides which model wrote which answer. The decision rule is fixed before any
 
 import hashlib
 import random
+import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from typing import Any, Final
@@ -35,6 +36,26 @@ def pick_questions(
             if groups[qtype] and len(picked) < count:
                 picked.append(groups[qtype].pop(0))
     return tuple(picked)
+
+
+class TimedSelector:
+    """A selector whose own calls are timed; retrieval is shared, so it is left out."""
+
+    def __init__(
+        self, factory: Callable[[], Any], clock: Callable[[], float] = time.perf_counter
+    ) -> None:
+        self._factory = factory
+        self._clock = clock
+        self.seconds = 0.0
+
+    async def select(self, system: str, user: str) -> str:
+        selector = self._factory()
+        started = self._clock()
+        try:
+            reply: str = await selector.select(system, user)
+        finally:
+            self.seconds += self._clock() - started
+        return reply
 
 
 class SharedEvidence:

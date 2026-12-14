@@ -3,8 +3,11 @@
 from datetime import date
 from typing import Any
 
+import pytest
+
 from app.evaluation.selector_comparison import (
     SharedEvidence,
+    TimedSelector,
     blind_rows,
     choose,
     pick_questions,
@@ -50,6 +53,21 @@ def test_both_selectors_are_given_the_very_same_evidence() -> None:
     assert one is two and source.calls == 1
     assert (first.selector(), second.selector()) == ("local", "paid")
     assert first.settings == "settings"  # everything else comes from the real services
+
+
+def test_only_the_selection_is_timed_so_retrieval_cannot_skew_the_comparison() -> None:
+    class Model:
+        async def select(self, system: str, user: str) -> str:
+            if user == "fail":
+                raise RuntimeError("down")
+            return system + user
+
+    ticks = iter([1.0, 3.0, 10.0, 10.5])
+    timed = TimedSelector(Model, clock=lambda: next(ticks))
+    assert run_async(timed.select("a", "b")) == "ab"
+    with pytest.raises(RuntimeError):
+        run_async(timed.select("a", "fail"))
+    assert timed.seconds == 2.5  # a failed call took its time too
 
 
 def test_the_review_sheet_hides_which_model_wrote_which_answer() -> None:
