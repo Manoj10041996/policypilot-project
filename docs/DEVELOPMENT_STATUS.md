@@ -1520,12 +1520,11 @@ first document question loaded the corpus facts and model inside the 60 s step t
 graph evidence marginal; local selector chosen after review of the two answers that differed.
 
 **Since then (2026-12-13/14):** the local selector was chosen and the configuration frozen;
-releases 1 to 3 were applied and indexed (334 versions, 2,959 chunks); `baseline`, `release_1`
-and `release_2` ran on all 117 questions with no paid call; five failures are analysed. Results
-and every run: `submission/EVAL_REPORT.md`.
+releases 1 to 3 were applied and indexed (334 versions, 2,959 chunks); `baseline`, `release_1`,
+`release_2` and `release_3` ran on all 117 questions with no paid call; `predictions.jsonl` comes
+from `release_3`; five failures are analysed. Results and every run: `submission/EVAL_REPORT.md`.
 
-**Not done:** a complete `release_3` run; `predictions.jsonl`; any human review of answer
-correctness; aggregate case counts; the demo video.
+**Not done:** any human review of answer correctness; aggregate case counts; the demo video.
 **Limits:** no authentication; a torn ledger line stops paid requests; the LLM cache of a deleted
 version may survive a crash between its deletion and the cache purge; a single failed request
 stops an indexing run when `--max-retries 0`.
