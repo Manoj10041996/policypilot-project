@@ -111,3 +111,35 @@ def test_a_failed_local_call_is_reported_and_never_sent_elsewhere() -> None:
     with pytest.raises(local_models.LocalModelError, match="local extraction failed"):
         run_async(extract("text", system_prompt="s"))
     assert client.calls == 1
+
+
+class Flaky:
+    """A local server that fails a few times (it restarts after running out of GPU memory)."""
+
+    def __init__(self, failures: int) -> None:
+        self.failures, self.calls = failures, 0
+
+    @property
+    def chat(self) -> Any:
+        outer = self
+
+        class Completions:
+            async def create(self, **_: Any) -> Any:
+                outer.calls += 1
+                if outer.calls <= outer.failures:
+                    raise ConnectionError("server error")
+                message = type("M", (), {"content": "<|COMPLETE|>"})()
+                return type("R", (), {"choices": [type("C", (), {"message": message})()]})()
+
+        return type("Chat", (), {"completions": Completions()})()
+
+
+def test_a_passing_local_failure_is_retried_a_bounded_number_of_times() -> None:
+    client = Flaky(failures=2)
+    extract = local_extraction_func(client, timeout=1, retries=2, backoff=0)
+    assert run_async(extract("text")) == "<|COMPLETE|>" and client.calls == 3
+
+    down = Flaky(failures=99)
+    with pytest.raises(local_models.LocalModelError):
+        run_async(local_extraction_func(down, timeout=1, retries=2, backoff=0)("text"))
+    assert down.calls == 3

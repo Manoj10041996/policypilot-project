@@ -136,6 +136,8 @@ RESERVED_WORKSPACES: Final = ("task19", "smoke")  # the two-version sample and l
 DEFAULT_WORKSPACE = "task19sample"
 OLLAMA_URL: Final = "http://127.0.0.1:11434"
 LOCAL_TIMEOUT_SECONDS: Final = 200.0  # a whole 3,000-token local reply, and the first model load
+LOCAL_RETRIES: Final = 2  # Ollama restarts its model process after a GPU out-of-memory error
+LOCAL_BACKOFF_SECONDS: Final = 15.0
 DEFAULT_EXTRACT_CHUNKS: Final = 900  # about eight hours at the measured 32 s a chunk
 DEFAULT_TARGET_CHARS = 1500
 DEFAULT_OVERLAP_CHARS = 150
@@ -584,7 +586,9 @@ def _local_extract_func(timeout: float) -> Any:
     from openai import AsyncOpenAI
 
     client = AsyncOpenAI(base_url=ollama_url(OLLAMA_URL), api_key="ollama", max_retries=0)
-    return local_extraction_func(client, timeout=timeout)
+    return local_extraction_func(
+        client, timeout=timeout, retries=LOCAL_RETRIES, backoff=LOCAL_BACKOFF_SECONDS
+    )
 
 
 def _build_sample_rag(

@@ -107,8 +107,13 @@ def ollama_url(url: str) -> str:
     return f"{url.rstrip('/')}/v1"
 
 
-def local_extraction_func(client: Any, *, timeout: float) -> Callable[..., Any]:
-    """An LLM function for LightRAG over Ollama's OpenAI-compatible endpoint."""
+def local_extraction_func(
+    client: Any, *, timeout: float, retries: int = 0, backoff: float = 0.0
+) -> Callable[..., Any]:
+    """An LLM function for LightRAG over Ollama's OpenAI-compatible endpoint.
+
+    ``retries`` covers a passing local failure: the server restarts its model process after
+    running out of GPU memory, and ``backoff`` seconds (doubled each time) give it time to."""
 
     async def extract(
         prompt: str,
@@ -119,20 +124,26 @@ def local_extraction_func(client: Any, *, timeout: float) -> Callable[..., Any]:
         messages = [{"role": "system", "content": system_prompt}] if system_prompt else []
         messages += [dict(m) for m in history_messages or ()]
         messages.append({"role": "user", "content": prompt})
-        try:
-            reply = await asyncio.wait_for(
-                client.chat.completions.create(
-                    model=EXTRACTION_MODEL,
-                    messages=messages,
-                    max_tokens=EXTRACTION_MAX_TOKENS,
-                    temperature=0,
-                    reasoning_effort="none",
-                ),
-                timeout,
-            )
-            content = reply.choices[0].message.content
-        except Exception as error:  # noqa: BLE001 - reported once; never sent anywhere else
-            raise LocalModelError(f"local extraction failed ({type(error).__name__})") from error
+        for attempt in range(retries + 1):
+            try:
+                reply = await asyncio.wait_for(
+                    client.chat.completions.create(
+                        model=EXTRACTION_MODEL,
+                        messages=messages,
+                        max_tokens=EXTRACTION_MAX_TOKENS,
+                        temperature=0,
+                        reasoning_effort="none",
+                    ),
+                    timeout,
+                )
+                content = reply.choices[0].message.content
+                break
+            except Exception as error:  # noqa: BLE001 - reported; never sent anywhere else
+                if attempt == retries:
+                    raise LocalModelError(
+                        f"local extraction failed ({type(error).__name__})"
+                    ) from error
+                await asyncio.sleep(backoff * 2**attempt)
         if not content:
             raise LocalModelError("local extraction failed (empty reply)")
         return str(content)
