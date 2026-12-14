@@ -46,7 +46,7 @@ questions that both answered or refused, the answers, citations and outcomes are
 | `20261214T061827Z-4caf22` | stopped after 2 questions when the session running it ended | no |
 | `20261214T062433Z-bd9963` | stopped for low memory after 105 questions | no |
 | `20261214T130320Z-1247a1` | stopped after 10 questions, 1 `tool_failure` | no |
-| `20261214T130638Z-f53839` | stopped after 17 questions, 7 `tool_failure`; cause not found | no |
+| `20261214T130638Z-f53839` | stopped after 17 questions, 7 `tool_failure`; cause not found, other runs were using the laptop | no |
 | `20261214T131801Z-6edb49` | all 117 questions ran | **yes** |
 
 The other three checkpoints ran once each.
@@ -261,6 +261,11 @@ wrongly refused that have reference quotes, **21 would have every reference quot
 filter** even with perfect retrieval and selection. It also rejects the reference quotes of 10 of
 47 answered ones, which were answered from other text. Fix: judge relevance from the question and
 passage meaning, or apply the word rule only when the duty is named.
+
+A looser filter (one shared subject word, plus a product check) was tried on development questions
+after the baseline run (`20261214T125203Z-1601a9`). Wrong refusals fell from 30 to 14, but citation
+precision fell from 62.3% to 53.8%, past the 5 point limit fixed beforehand, so it was rejected.
+The official runs and predictions use the original filter.
 
 **2. Different duties reported as a conflict.** *Q064* asks which letter carries the 2-day
 provisional credit notice. The answer refuses because "within 2 business days after crediting the
