@@ -119,6 +119,43 @@ The two differing questions:
 Each run's manifest records the commit, a hash of the code and the configuration hash. Runs are
 compared only when those match.
 
+## Five failures (baseline, development questions)
+
+Diagnosed only on development questions. None has been fixed: the configuration was frozen before
+the official runs, so that the four checkpoints stay comparable.
+
+**1. The relevance filter rejects correct passages (the largest cause).** After the model chooses
+passages, code keeps one only if it matches one of 10 known duties or shares at least half of the
+question's subject words. *Q010, "How long does Harborline keep dispute case files?"* needs two of
+`dispute`, `file`, `keep` in one passage; policy text says "retain". Of 30 development questions
+wrongly refused that have reference quotes, **21 would have every reference quote rejected by this
+filter** even with perfect retrieval and selection. It also rejects the reference quotes of 10 of
+47 answered ones, which were answered from other text. Fix: judge relevance from the question and
+passage meaning, or apply the word rule only when the duty is named.
+
+**2. Different duties reported as a conflict.** *Q064* asks which letter carries the 2-day
+provisional credit notice. The answer refuses because "within 2 business days after crediting the
+account" (telling the customer) and "mailed within 3 business days" (mailing notices) share a
+topic and differ in number. Code compares numbers, not what each sentence governs. Fix: require the
+same trigger event before calling two periods a conflict.
+
+**3. Out-of-scope questions answered with a near neighbour.** *Q079* asks the maximum provisional
+credit on a **mortgage payment** dispute and is answered with the 45-day electronic-transfer rule;
+*Q076* asks about **commercial** cards and is answered from the consumer card procedure. The
+filter checks the duty's words, not the product. Fix: refuse when the product named in the question
+is in no eligible passage.
+
+**4. The local model returns an unusable reply.** *Q016* (a debit card liability question) ended as
+an execution error after all attempts returned text that was not the required list of passage
+identifiers. 2 of 117 baseline questions ended this way. Fix: constrain the reply with a JSON
+schema.
+
+**5. A table row is retrieved poorly and cited badly.** *Q126* asks for the owner and due date of
+an audit finding. They sit in a table row; the finding's sentence elsewhere was offered and
+quoted, so the answer omitted both. Our extracted rows also lack the outer `|` that the reference
+quote has, so even the right row may not match an exact-quote grader. Fix: keep a table row with
+its column headings as one evidence span, and match the grader's row format.
+
 ## Cost
 
 | Step | Spend |
