@@ -95,6 +95,8 @@ class Services(Protocol):
 
     def regulations(self) -> RegulationRetriever: ...
 
+    async def prepare(self) -> None: ...
+
     async def document_evidence(self, question: str, as_of: date) -> DocumentEvidence: ...
 
     def selector(self) -> SpanSelector: ...
@@ -353,6 +355,18 @@ class SettingsServices:
         held = [key for key in versions if source.holds(key)]
         return await graph_records(rag, held, vector, limit=GRAPH_CHUNKS)
 
+    def _local_embedder(self) -> StellaEmbedder:
+        if self._embedder is None:
+            self._embedder = StellaEmbedder()  # loaded once per process
+        return self._embedder
+
+    async def prepare(self) -> None:
+        """What only the first document question pays for: the corpus facts, read once, and the
+        local embedding model."""
+        _, _, selection = self._index()
+        if selection.embedding_model == STELLA_MODEL:
+            self._local_embedder().load()
+
     async def document_evidence(self, question: str, as_of: date) -> DocumentEvidence:
         source, facts, selection = self._index()
         local = selection.embedding_model == STELLA_MODEL
@@ -363,9 +377,7 @@ class SettingsServices:
         if settings.pinecone_api_key is None or settings.neo4j_password is None:
             raise ConfigurationError("PINECONE_API_KEY and NEO4J_PASSWORD must be set")
         if local:
-            if self._embedder is None:
-                self._embedder = StellaEmbedder()  # loaded once per process
-            embed = stella_embedding_func(self._embedder)
+            embed = stella_embedding_func(self._local_embedder())
         else:
             if settings.embedding_model not in (None, SAMPLE_EMBEDDING_MODEL):
                 raise ConfigurationError(f"the index was built with {SAMPLE_EMBEDDING_MODEL}")

@@ -111,6 +111,23 @@ def test_retrieval_over_a_local_index_needs_no_paid_permission(
         services.selector()  # choosing passages is still a paid call
 
 
+def test_preparing_loads_the_local_model_before_the_first_question(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index_files(LOCAL_MARKER)
+    loads: list[int] = []
+
+    def loader() -> FakeModel:
+        loads.append(1)
+        return FakeModel()
+
+    monkeypatch.setattr(services_module, "StellaEmbedder", lambda: StellaEmbedder(loader=loader))
+    services = SettingsServices(Settings(_env_file=None, **world))
+    run_async(services.prepare())
+    run_async(services.prepare())
+    assert loads == [1]
+
+
 def test_a_document_named_in_the_question_brings_in_its_linked_versions(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

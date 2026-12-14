@@ -5,6 +5,7 @@ import json
 import sqlite3
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pytest
 from langsmith import utils as langsmith_utils
@@ -240,6 +241,31 @@ class Failing(FakeSelector):
         if self.error is not None:
             raise self.error
         return reply
+
+
+def test_one_time_loading_is_not_counted_against_the_step_timeout(tmp_path: Path) -> None:
+    """The first document question reads the corpus and loads a model; that is not the step."""
+
+    class SlowStart(FixtureServices):
+        prepared = False
+
+        async def prepare(self) -> None:
+            await asyncio.sleep(1.0)
+            self.prepared = True
+
+        async def document_evidence(self, question: str, as_of: date) -> Any:
+            assert self.prepared
+            return await super().document_evidence(question, as_of)
+
+    services = SlowStart(
+        tmp_path,
+        picking("9th business day"),
+        documents={"POL-001@v1": document_of(OLD)},
+        facts=version_facts("POL-001", 1, date(2023, 1, 1)),
+        POLICYPILOT_REQUEST_TIMEOUT_SECONDS=0.5,
+    )
+    response = ask(services, QUESTION, as_of="2024-06-01")
+    assert not response.refused, response.answer
 
 
 @pytest.mark.parametrize(

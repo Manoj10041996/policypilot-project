@@ -212,6 +212,7 @@ def build_graph(services: Services, today: date) -> Any:
 
     async def documents(state: State) -> State:
         resolved = dated(state["request"], today)
+        await services.prepare()  # one-time loading is not part of the timed step
         evidence = await asyncio.wait_for(
             services.document_evidence(state["request"].question, resolved.as_of), timeout
         )

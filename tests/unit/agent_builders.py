@@ -205,6 +205,9 @@ class FixtureServices:
     def regulations(self) -> RegulationRetriever:
         return RegulationRetriever(self.local_regulations())
 
+    async def prepare(self) -> None:
+        return None
+
     async def document_evidence(self, question: str, as_of: date) -> DocumentEvidence:
         found = await retrieve_documents(
             VectorStore(self.documents), Catalog(self.documents), self.facts, question, as_of
