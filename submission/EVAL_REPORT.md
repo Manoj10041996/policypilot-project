@@ -6,7 +6,7 @@
 |---|---|
 | Retrieval: local against OpenAI embeddings | Done, development questions |
 | Retrieval: with and without graph evidence | Done, development questions |
-| Passage selector: local against paid | Run; correctness awaits human review |
+| Passage selector: local against paid | Done; **local `qwen3.5:4b` chosen** |
 | Official checkpoints (`baseline`, `release_1` to `release_3`) | **Not yet run** |
 | `predictions.jsonl` and five failure analyses | **Not yet produced** |
 
@@ -79,8 +79,45 @@ Local: `qwen3.5:4b` (`policypilot-select`, 16k context). Paid: `gpt-6.1-terra`.
 - 8 of the 10 answers are identical. The choice turns on the other two.
 - Request timeout was raised from 60 s to 200 s for this run so that loading the local model
   could not count as a failure.
-- **Correctness: pending human review** of a blind sheet. The paid model is chosen only if it is
-  right on at least 2 more questions, or cites an expected version on at least 2 more.
+
+### Correctness and decision
+
+The rule, fixed beforehand: the paid model is chosen only if it is right on at least 2 more
+questions, or cites an expected version on at least 2 more.
+
+| Questions | Verdict for both models | How judged |
+|---|---|---|
+| 2 that differ | neither answer correct | the user, on the blind sheet; then checked against the reference answer and source text at the user's request |
+| 3 identical refusals of answerable questions | wrong | by code (the question has an answer) |
+| 1 identical refusal of an unanswerable question | correct | by code |
+| 4 identical answers | not judged | they cannot change the choice |
+
+So each model is right on at least 1 and at most 5 of the 10. Neither has any advantage, and the
+paid model cites no more expected versions, so **the free local model is selected**.
+
+The two differing questions:
+
+- One asks for the owner and due date of an audit finding's management response. One model
+  refused; the other quoted the finding but neither name nor date, which sit in a table row of the
+  same report that was not offered as the answer.
+- One asks whether a 45-day limit still applies in all cases. One model declined to choose between
+  differing periods; the other quoted the 45-day sentence and omitted the next sentence, which
+  extends it to 90 days for point-of-sale, foreign and new-account transfers. That answer would
+  mislead an analyst.
+
+## Frozen configuration for the official checkpoints
+
+| Setting | Value |
+|---|---|
+| Selector | `policypilot-select` (Ollama digest `bb04a31f19b8`), from `qwen3.5:4b` (`d8b0f5e9760c`), 16k context |
+| Embeddings | `stella_en_400M_v5` revision `ffeb2b7ee715c226d4ffe5e4619f7dbb48624c20` |
+| Index | workspace `corpuslocal`, Pinecone `policypilot-stella` |
+| Request timeout, retries, agent steps | 200 s (as in the selector comparison), 2, 8 |
+| Live regulation APIs | off; versioned local text only |
+| Paid model calls | none (`--allow-paid` is not given) |
+
+Each run's manifest records the commit, a hash of the code and the configuration hash. Runs are
+compared only when those match.
 
 ## Cost
 
@@ -100,6 +137,9 @@ labels, case data or unverified OCR text.
   still count as a miss.
 - The corpus is fictional and the public questions are not a proxy for the hidden set.
 - Local results depend on one laptop GPU; timings will differ elsewhere.
+- Reference citation quotes do not appear verbatim in our extracted text for 31 of 134
+  development citations (6 differ only by the outer `|` of a table row; 25 for reasons not
+  diagnosed). A correct citation from those passages may still fail an exact-match grader.
 - The selector run covers only questions that reach a model. Database and deadline routes are
   not exercised by it.
 
