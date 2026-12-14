@@ -118,8 +118,9 @@ def decide_action(
     decision, not a routine update.
 
     ``retry_failed`` is the explicit approval to rebuild a row LightRAG marked ``failed`` that
-    the manifest never recorded as a success (Task 20: no automatic paid retry). It changes
-    nothing else: a row the manifest calls successful, or one still in flight, is unaffected.
+    the manifest never recorded as a success (Task 20: no automatic paid retry), or one left
+    ``deleting`` because that rebuild was killed while clearing it. It changes nothing else: a
+    row the manifest calls successful, or one still in flight, is unaffected.
     """
     if doc_status == "processing":
         return Action.RESUME  # a crash leaves exactly this; always resume it first
@@ -133,8 +134,8 @@ def decide_action(
         return Action.NEEDS_ATTENTION  # the manifest claims success; LightRAG no longer agrees
     if doc_status is None:
         return Action.REPROCESS  # truly never touched
-    if retry_failed and doc_status == "failed":
-        return Action.REPROCESS  # explicitly approved retry of a recorded failure
+    if retry_failed and doc_status in ("failed", "deleting"):
+        return Action.REPROCESS  # approved retry; deleting again resumes an interrupted purge
     return Action.NEEDS_ATTENTION  # LightRAG has an untracked row (failed/pending/...); investigate
 
 

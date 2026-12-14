@@ -128,6 +128,22 @@ def test_everything_is_searchable_and_only_the_chosen_family_is_extracted(
     assert len(local.extracted) == 1
 
 
+def test_the_embedding_model_is_loaded_before_any_version_starts(
+    local: Local, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """LightRAG times each embedding call, so a model loaded inside the first one can fail it."""
+    started_at_load: list[bool] = []
+
+    def loader() -> FakeModel:
+        started_at_load.append((STATE / "journal.jsonl").exists())
+        return FakeModel()
+
+    monkeypatch.setattr(ingest_module, "_stella_embedder", lambda: StellaEmbedder(loader=loader))
+
+    assert local.execute(local.plan(capsys)["plan_hash"]) == 0, capsys.readouterr().err
+    assert started_at_load == [False]
+
+
 def test_the_plan_hash_binds_the_extraction_model_and_selection(
     local: Local, capsys: pytest.CaptureFixture[str]
 ) -> None:

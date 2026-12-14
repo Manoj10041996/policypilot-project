@@ -154,6 +154,19 @@ def test_no_manifest_record_but_lightrag_has_an_untracked_row_needs_attention() 
     assert decide_action(plan, None, doc_status="processed") is Action.NEEDS_ATTENTION
 
 
+def test_an_interrupted_deletion_is_finished_and_rebuilt_only_with_retry_approval() -> None:
+    """A run killed while clearing a failed version leaves it ``deleting``; LightRAG resumes the
+    purge when asked to delete it again."""
+    plan = plan_for("text")
+    assert decide_action(plan, None, doc_status="deleting") is Action.NEEDS_ATTENTION
+    assert decide_action(plan, None, doc_status="deleting", retry_failed=True) is Action.REPROCESS
+    entry = entry_for(plan, "processed")
+    assert (
+        decide_action(plan, entry, doc_status="deleting", retry_failed=True)
+        is Action.NEEDS_ATTENTION
+    )
+
+
 def test_manifest_round_trips_through_json(tmp_path: Path) -> None:
     path = tmp_path / "manifest.json"
     plan = plan_for("text", "A@v1")

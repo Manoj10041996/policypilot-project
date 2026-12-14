@@ -68,9 +68,13 @@ class StellaEmbedder:
         self._loader = loader
         self._model: Any = None
 
-    def _encode(self, texts: Sequence[str], prompt_name: str | None) -> Any:
+    def load(self) -> None:
+        """Load the model now; otherwise it loads inside the first embedding call."""
         if self._model is None:
             self._model = self._loader()
+
+    def _encode(self, texts: Sequence[str], prompt_name: str | None) -> Any:
+        self.load()
         vectors = self._model.encode(
             list(texts),
             prompt_name=prompt_name,

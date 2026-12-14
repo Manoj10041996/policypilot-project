@@ -779,10 +779,12 @@ def _run_execute(
                 return reply
             return await no_extraction(prompt)
 
+        embedder = _stella_embedder()
+        embedder.load()  # LightRAG times each embedding call; loading must not count against it
         rag = _build_sample_rag(
             workspace=workspace,
             working_dir=settings.lightrag_dir / workspace,
-            embedding_func=stella_embedding_func(_stella_embedder()),
+            embedding_func=stella_embedding_func(embedder),
             llm_model_func=routed,
             llm_model_name=identity,
             cache_extraction=False,
