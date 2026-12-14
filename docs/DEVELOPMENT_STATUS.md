@@ -1504,8 +1504,23 @@ Sample files, catalog and sample namespaces unchanged. **Retrieval** (production
 vector as query, no model call): the unfinished version was never returned, a date before the
 documents returned nothing; 6 to 13 s per question, because the index is opened for each one.
 
-**Not done:** full-corpus and release indexing; any answer-quality evaluation; official
-checkpoints; `predictions.jsonl`, `EVAL_REPORT.md`; graph retrieval; aggregate case counts.
+**Hybrid full-corpus index (approved, no paid calls):** workspace `corpuslocal`, Pinecone index
+`policypilot-stella`. **329 of 329 versions, 2,927 chunks**; local model extraction on 30 versions
+(158 chunks), the rest search only, because the run was stopped for lack of memory. Manifest,
+LightRAG status, canonical text and Pinecone records agree for every chunk (each namespace also
+holds the adapter's reserved barrier record). Sample files and catalog byte-identical; pilot
+namespace counts unchanged. All corpus-dependent tests pass locally (114).
+
+**Fixed while finishing it** (each with a failing test first): the embedding model loaded inside
+LightRAG's timed call; a deletion killed midway could not be resumed; a failing local selector
+raised instead of abstaining; the selector comparison timed retrieval for one model only; the
+first document question loaded the corpus facts and model inside the 60 s step timeout.
+
+**Measurements (approved $0.50, spent $0.149):** see `submission/EVAL_REPORT.md`. Stella kept;
+graph evidence marginal; selector correctness awaits human review.
+
+**Not done:** release indexing; official checkpoints; `predictions.jsonl`; failure analyses;
+aggregate case counts.
 **Limits:** no authentication; a torn ledger line stops paid requests; the LLM cache of a deleted
 version may survive a crash between its deletion and the cache purge; a single failed request
 stops an indexing run when `--max-retries 0`.

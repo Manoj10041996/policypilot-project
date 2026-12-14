@@ -67,6 +67,10 @@ tokens/s, about 32 s a chunk, entity overlap 0.61, **relation overlap 0.16**, ev
 present in the text. On committee minutes its relation lines drop a field and are rejected.
 Full extraction with it would take about 26 hours, hence the hybrid.
 
+What was actually built: all 329 indexable versions (2,927 chunks) are embedded and searchable.
+Model extraction was stopped for lack of memory on the laptop after **30 versions (158 chunks)**;
+the rest are indexed for search only. The code-built graph covers every version.
+
 The graph only finds evidence. Linked versions' chunks get up to three places beside the vector
 results and pass the same date filter; nothing stored in the graph reaches the answer model.
 
@@ -111,6 +115,11 @@ LightRAG's: one Neo4j label per workspace; nodes are extracted entities (`entity
 `entity_type`, `description`, `source_id` listing supporting chunks); relationships carry
 `description`, `keywords`, `weight` and `source_id`. Graph text is never shown to the answer model.
 
+The graph the agent reads is the code-built one beside it: `PPVersion`, `PPDocument`, section,
+owner and system nodes per workspace, with `HAS_VERSION`, `HAS_SECTION`, `OWNED_BY`,
+`FROM_SYSTEM`, `REFERENCES`, `CITES_REGULATION`, `REPLACES` and `SUPERSEDES` edges. LightRAG's
+extracted entities are stored but not used to answer.
+
 ## API and deployment
 
 `docker compose up -d --build --wait backend` starts Neo4j and the API (loopback, read-only
@@ -128,10 +137,13 @@ deployment would need authenticated users, per-role access to case data, TLS and
 
 ## Known gaps
 
-- Only a pilot of the corpus is indexed (24 of 329 versions, mostly committee minutes); by
-  default document answers come from the two-version `CPS-SOP-211` sample.
-- A document question takes 6 to 13 seconds to retrieve, because the index is reopened each time.
-- Graph retrieval in `app/retrieval/` is not used by the agent.
+- By default document answers still come from the two-version `CPS-SOP-211` sample; the full
+  index is chosen with `POLICYPILOT_DOCUMENT_INDEX`.
+- Entity extraction covers 30 of 329 versions, and on development questions the graph added
+  little to retrieval (`EVAL_REPORT.md`).
+- The index is reopened for every document question, and the first one after a start also loads
+  the embedding model and derives the corpus facts (about 50 s in the CPU-only container).
+- No release has been indexed yet.
 - Authority tiers come from a document-ID prefix table; memos, minutes and reports are
   unclassified and settle nothing. Wording that claims to override another document is not yet
   read, and the baseline records no cross-document supersession.
