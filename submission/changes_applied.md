@@ -5,8 +5,8 @@ release state produced by `scripts.apply_changes` (offline, no model call), appl
 line order after every path and payload SHA-256 was checked. The baseline catalog is only read;
 each release produces a new state.
 
-**Not yet done:** no release content is in the serving index (Pinecone/Neo4j), so no answer has
-been produced from these states by a model, and no release evaluation has been run.
+All three releases are also in the serving index (workspace `corpuslocal`, local models, no paid
+call) and each has had its full checkpoint run; results are in `EVAL_REPORT.md`.
 
 ## Release 1 (2026-11-25)
 
@@ -32,19 +32,22 @@ been produced from these states by a model, and no release evaluation has been r
 
 ## Effect on the serving index
 
-Computed from the three states, against the 329 indexable baseline versions:
+Indexed in release order with `scripts.ingest --all --release N`, then `scripts.build_graph
+--release N` wrote that release's graph edges. Release regression tests passed after each (94).
 
-| Release | Versions to index | Chunks | Versions to remove |
-|:--|:--|--:|:--|
-| 1 | `CPS-SOP-211@v3`, `OB-2026-21@v1` | 28 | none |
-| 2 | `MEMO-2026-11@v1`, `OB-2026-21@v2` | 11 | none |
-| 3 | `OB-2026-21@v3` | 6 | none |
+| Release | Versions indexed | Chunks | Versions removed | Index after |
+|:--|:--|--:|:--|:--|
+| baseline | 329 versions | 2,927 | | 329 versions, 2,927 chunks |
+| 1 | `CPS-SOP-211@v3`, `OB-2026-21@v1` | 20 | none | 331 versions, 2,947 chunks |
+| 2 | `MEMO-2026-11@v1`, `OB-2026-21@v2` | 8 | none | 333 versions, 2,955 chunks |
+| 3 | `OB-2026-21@v3` | 4 | none | 334 versions, 2,959 chunks |
 
-`scripts.ingest --all --release N` performs that increment with the same budget, resume and plan
-approval as the baseline run.
+The retired `WI-031@v1` stays indexed: retiring ends its validity, and the date filter keeps it out
+of answers from 2026-11-27. The deleted shared-drive copy of `DOP-211@v2` was never indexed.
 
 ## Limitations
 
 - Dates above are **document version** validity. When a rule inside a version takes effect (the
   bulletin's own 2026-12-01 threshold date) is read from the text, not modelled separately.
-- Release lineage is kept in the catalog; it is not written to Neo4j as lineage edges.
+- A deletion that removed an indexed version would be applied to the index, but none of these
+  releases did, so that path has only been tested with fake stores.
