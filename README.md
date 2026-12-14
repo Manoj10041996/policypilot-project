@@ -290,6 +290,7 @@ is refused. A new version starts on the event's `effective_from`, which may be i
 never overwrites the earlier one. `RETIRE` ends validity and keeps the history. `DELETE` removes
 what is at the path: the content is no longer evidence, and the catalog keeps it for audit. Exit
 codes: 0 applied or unchanged, 2 unusable input (nothing published), 3 index not confirmed.
+`scripts.ask` answers from a release state when `POLICYPILOT_RELEASE` is set.
 
 To also maintain an index, start a new state folder, build the baseline index once, then add
 `--offline-index` to every release:
@@ -300,8 +301,8 @@ uv run --locked python -m scripts.apply_changes --release p1-policypilot/changes
 ```
 
 This index is file-backed LightRAG with hash "embeddings" and no extraction model. It shows that
-only changed versions are added or removed; it **cannot answer questions**. No production index is
-updated yet, and `scripts.ask` still reads the baseline only.
+only changed versions are added or removed; it **cannot answer questions**. The index that answers
+questions is brought up to a release with `scripts.ingest --release N` (see below).
 
 ## Corpus ingestion readiness (offline, read-only)
 
@@ -322,7 +323,8 @@ selects the confirmed, indexable versions (provisional identities only with
 `--include-provisional`) and prints chunk counts, the adaptive worst-case cost, an empirical
 cost reference from the Task 19 ledger, and a plan hash. Neither command makes a network or model
 call. `--all` also refuses a report that is missing, older than the current rules or no longer
-matching the catalog. Full-corpus execution is described below; **it has never been run**.
+matching the catalog. Full-corpus execution is described below; it has been run with local models,
+**never with paid ones** beyond a 25-version pilot.
 Indexing named versions (`--keys ... --execute`) is the Task 19 path; it now journals each
 version, isolates document-specific failures and never retries a failed version without
 `--retry-failed`.

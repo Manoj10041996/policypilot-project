@@ -143,7 +143,8 @@ deployment would need authenticated users, per-role access to case data, TLS and
   little to retrieval (`EVAL_REPORT.md`).
 - The index is reopened for every document question, and the first one after a start also loads
   the embedding model and derives the corpus facts (about 50 s in the CPU-only container).
-- No release has been indexed yet.
+- Releases 1 to 3 are applied and indexed in `corpuslocal`; release content has no
+  model-extracted entities.
 - Authority tiers come from a document-ID prefix table; memos, minutes and reports are
   unclassified and settle nothing. Wording that claims to override another document is not yet
   read, and the baseline records no cross-document supersession.

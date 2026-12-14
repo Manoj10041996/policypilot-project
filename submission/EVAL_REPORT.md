@@ -7,11 +7,112 @@
 | Retrieval: local against OpenAI embeddings | Done, development questions |
 | Retrieval: with and without graph evidence | Done, development questions |
 | Passage selector: local against paid | Done; **local `qwen3.5:4b` chosen** |
-| Official checkpoints (`baseline`, `release_1` to `release_3`) | **Not yet run** |
-| `predictions.jsonl` and five failure analyses | **Not yet produced** |
+| Official checkpoints `baseline`, `release_1`, `release_2` | Done, all 117 questions, no paid calls |
+| Official checkpoint `release_3` | **Waiting for one complete run** |
+| `predictions.jsonl` | **Not yet produced** (written from the `release_3` run) |
+| Five failure analyses | Done |
 
-Nothing below is an official score. Every number comes from the development split (83 of the 117
-public questions); the held-out questions were not used.
+**No answer accuracy is known.** Code can check refusals, dates, quotes and references, but not
+whether an answer is right. The only answers judged are the 2 per run given to unanswerable
+questions, which code marks wrong; no answer to an answerable question was reviewed by a person.
+
+The measurements that chose the configuration (embeddings, graph, selector) use development
+questions only. The official checkpoints run all 117; held-out results appear as counts only, and
+were not used to diagnose or change anything.
+
+## Official checkpoints
+
+| Checkpoint | Run id | Commit | Result |
+|---|---|---|---|
+| `baseline` | `20261214T032919Z-13ce3c` | `4c4a4d2` | complete |
+| `release_1` | `20261214T041138Z-7e842e` | `c0d17aa` | complete |
+| `release_2` | `20261214T045011Z-4059be` | `adc3dd1` | complete |
+
+The three runs share one code digest (`cab20e5a1d76…`), one reference commit and one
+configuration; only the release number differs. The commits differ only in documentation. Two
+things the run manifest does not show: it lists the settings `gpt-6.1-terra` and
+`text-embedding-3-large`, but neither was called (the selector was the local model and the index
+is Stella); and it does not record the Ollama model digest, which was checked by hand.
+
+### Outcomes
+
+| Outcome (of 117) | baseline | release_1 | release_2 |
+|---|---|---|---|
+| Answered, not judged | 67 | 67 | 65 |
+| Answered, judged wrong | 2 | 2 | 2 |
+| Wrongly refused | 41 | 41 | 41 |
+| Rightly refused | 5 | 5 | 5 |
+| Execution error | 2 | 2 | 4 |
+| Not run | 0 | 0 | 0 |
+
+An execution error is neither an answer nor a refusal. All three runs have the same two unusable
+model replies (failure 4 below; one development and one held-out question). `release_2` also has
+two database questions (`Q094`, `Q095`) whose case-database query was stopped at its 5 second
+limit, when other queries in that run took under half a second or so; this points to load on the
+laptop, not to the release.
+
+### Citations, dates and references
+
+| Measure | baseline | release_1 | release_2 |
+|---|---|---|---|
+| Cited document versions that the reference also cites | 62/103 | 60/99 | 61/102 |
+| Reference document versions that were cited | 62/188 | 60/188 | 61/186 |
+| Quotes verbatim in the cited version | 124/124 | 121/121 | 129/129 |
+| `as_of` correct | 115/115 | 115/115 | 113/113 |
+| Regulation references correct | 5/28 | 5/28 | 5/26 |
+| Expected tool used | 14/15 | 14/15 | 12/13 |
+| Key facts present in the answer | 29/50 | 29/50 | 29/48 |
+| Citations of the right document, wrong version | 1 | 1 | 1 |
+| Median latency (s) | 12.2 | 12.1 | 12.9 |
+| 95th percentile latency (s) | 33.4 | 30.3 | 50.3 |
+
+Quotes are verbatim because code copies them from the stored text; that does not show that a quote
+answers the question.
+
+### By question type
+
+Each cell: answered / refused / errors, then reference document versions cited.
+
+| Type | n | baseline | release_1 | release_2 |
+|---|---|---|---|---|
+| as_of | 14 | 11/3/0, 19/34 | 11/3/0, 17/34 | 11/3/0, 18/34 |
+| conflict | 7 | 1/5/1, 1/20 | 1/5/1, 1/20 | 1/5/1, 1/20 |
+| database | 7 | 7/0/0, 0/7 | 7/0/0, 0/7 | 5/0/2, 0/5 |
+| deadline_calc | 8 | 8/0/0, 1/16 | 8/0/0, 1/16 | 8/0/0, 1/16 |
+| decision_detail | 6 | 4/2/0, 4/6 | 4/2/0, 4/6 | 4/2/0, 4/6 |
+| document_detail | 30 | 17/13/0, 16/30 | 17/13/0, 16/30 | 17/13/0, 16/30 |
+| fact | 20 | 13/6/1, 17/56 | 13/6/1, 17/56 | 13/6/1, 17/56 |
+| multi_hop | 8 | 2/6/0, 1/9 | 2/6/0, 1/9 | 2/6/0, 1/9 |
+| report_detail | 10 | 4/6/0, 3/10 | 4/6/0, 3/10 | 4/6/0, 3/10 |
+| unanswerable | 7 | 2/5/0, 0/0 | 2/5/0, 0/0 | 2/5/0, 0/0 |
+
+### Development and held-out
+
+| Split | Outcome | baseline | release_1 | release_2 |
+|---|---|---|---|---|
+| development | Answered, not judged | 47 | 47 | 45 |
+| development | Answered, judged wrong | 2 | 2 | 2 |
+| development | Wrongly refused | 30 | 30 | 30 |
+| development | Rightly refused | 3 | 3 | 3 |
+| development | Execution error | 1 | 1 | 3 |
+| heldout | Answered, not judged | 20 | 20 | 20 |
+| heldout | Answered, judged wrong | 0 | 0 | 0 |
+| heldout | Wrongly refused | 11 | 11 | 11 |
+| heldout | Rightly refused | 2 | 2 | 2 |
+| heldout | Execution error | 1 | 1 | 1 |
+
+No held-out answer is judged, so "0 judged wrong" says nothing about held-out accuracy.
+
+### What the releases changed
+
+Each question against its own baseline result, over questions that ran in both.
+
+| Run | Ran in both | Answer text changed | Refused to answered | Answered to refused | Citations changed |
+|---|---|---|---|---|---|
+| release_1 | 115 | 3 | 0 | 0 | 3 |
+| release_2 | 113 | 5 | 0 | 0 | 5 |
+
+Whether the changed answers are better or worse is unknown, because they were not reviewed.
 
 ## What was measured against
 
@@ -169,7 +270,11 @@ labels, case data or unverified OCR text.
 
 ## Limitations
 
-- Small samples (70, 59 and 10 questions); no difference here is established.
+- Answer correctness is not measured: no person or approved judge reviewed the answers. Retrieval
+  recall, temporal leakage and Pinecone cost are not measured in the checkpoint runs either.
+- 41 of 117 questions are wrongly refused, and only 5 of 7 unanswerable ones are refused.
+- Small samples (70, 59 and 10 questions) in the measurements; no difference there is established,
+  and no interval is claimed for the checkpoint counts.
 - Expected citations are a proxy for relevance: another chunk can answer a question correctly and
   still count as a miss.
 - The corpus is fictional and the public questions are not a proxy for the hidden set.
@@ -179,6 +284,13 @@ labels, case data or unverified OCR text.
   diagnosed). A correct citation from those passages may still fail an exact-match grader.
 - The selector run covers only questions that reach a model. Database and deadline routes are
   not exercised by it.
+- A checkpoint run cannot be resumed. On this laptop, low memory stopped one run, dropped the
+  Neo4j connection in another and slowed the slowest answers.
+- `run_evaluation --compare` refuses to compare two releases, because the release number is part
+  of the configuration hash. The release table above was computed from the saved scores.
+- Writing a release's index report once failed with a Windows "access denied" error; running it
+  again succeeded. That write has no retry.
+- The demo video is not recorded.
 
 ## Reproducing
 
@@ -187,6 +299,11 @@ uv run python -m scripts.compare_retrieval openai     # paid, cached after the f
 uv run python -m scripts.compare_retrieval report
 uv run python -m scripts.compare_retrieval graph      # POLICYPILOT_DOCUMENT_INDEX=corpuslocal
 uv run python -m scripts.compare_selectors run --paid # needs an approved budget
+
+# official checkpoints (no paid calls); releases applied and indexed in order
+$env:POLICYPILOT_DOCUMENT_INDEX="corpuslocal"; $env:POLICYPILOT_SELECTOR="local"
+$env:PINECONE_INDEX_NAME="policypilot-stella"; $env:POLICYPILOT_REQUEST_TIMEOUT_SECONDS="200"
+uv run python -m scripts.run_evaluation --checkpoint baseline   # then release_1, release_2, release_3
 ```
 
 Raw outputs are under `artifacts/measurement/` and `artifacts/selectors/`, which are not
