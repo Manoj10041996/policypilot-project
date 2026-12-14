@@ -3,16 +3,30 @@
 Agentic RAG and knowledge-graph assistant that answers disputes and compliance questions for the
 fictional Harborline Bank with cited, date-aware answers. Learning project; not an authorized banking deployment.
 
-**Status:** a first question-answering slice. The `ask` command answers case and deadline
-questions offline from the case database, deadline calculator and regulation snapshot.
-Regulation and document questions need paid model calls; only **one live smoke test of each has
-been run**, and document answers are limited to `CPS-SOP-211` versions 1 and 2. Full-corpus
-indexing and answering from a change release are not implemented, and evaluation is limited to
-development runs. OCR of the 7 scanned PDFs runs in a
-pinned Docker image and is a **restricted capability**: its accuracy targets failed, so OCR text
-only helps locate evidence and is never quoted or trusted on its own (decision D57). Progress,
-decisions and open issues: [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md).
-Architecture: [`docs/policy-pilot-final.drawio.html`](docs/policy-pilot-final.drawio.html).
+**Status:** the backend answers case, deadline, regulation and document questions over the whole
+indexable corpus (329 versions), before and after the change releases, using only local models for
+documents. Answer quality is **weak**: the baseline run wrongly refused 41 of 117 questions, mainly
+because a hand-written relevance filter rejects correct passages. Results, costs and failures:
+[`submission/EVAL_REPORT.md`](submission/EVAL_REPORT.md). Design:
+[`submission/ARCHITECTURE.md`](submission/ARCHITECTURE.md). OCR of the 7 scanned PDFs is a
+**restricted capability**: its accuracy targets failed, so OCR text only helps locate evidence and is
+never quoted or trusted on its own (decision D57). Decisions and open issues:
+[`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md).
+
+**Demo video:** not recorded yet.
+
+## Quick start
+
+After [Setup](#setup), [the version catalog](#prerequisite-1-for-document-questions-the-version-catalog-offline-free)
+and [the local models](#local-models-no-paid-indexing):
+
+```powershell
+# ingest: index the corpus with local models (the dry run of the same command prints the hash)
+uv run --locked python -m scripts.ingest --all --include-provisional --workspace corpuslocal --embedding-model stella_en_400M_v5-ffeb2b7 --embedding-dim 1024 --extraction none --execute --approve-plan <plan_hash>
+
+# ask: a case question needs no model, key or index
+uv run --locked python -m scripts.ask --question "When was provisional credit due for HL-2025-002252, and was it met?"
+```
 
 ## Prerequisites
 
@@ -154,8 +168,16 @@ was refused). A paid run also needs a run budget that covers the printed estimat
 (`--dry-run` shows it); **no paid evaluation has been run**.
 
 `baseline`, `release_1`, `release_2` and `release_3` run all 117 questions, take no filter and
-**are refused today**: they need the full corpus indexed, and the release ones also need question
-answering to read a release state.
+are refused unless the whole corpus of that state is indexed. With the local models they make no
+paid call:
+
+```powershell
+$env:POLICYPILOT_DOCUMENT_INDEX = "corpuslocal"; $env:POLICYPILOT_SELECTOR = "local"
+$env:PINECONE_INDEX_NAME = "policypilot-stella"; $env:POLICYPILOT_REQUEST_TIMEOUT_SECONDS = "200"
+uv run --locked python -m scripts.run_evaluation --checkpoint baseline
+```
+
+A run cannot be resumed: a stopped one starts again.
 
 Each run writes a new folder under `artifacts/evaluation/<checkpoint>/` (Git-ignored): the
 manifest (commit, code and configuration hashes, corpus and release state), records,
@@ -305,7 +327,7 @@ Indexing named versions (`--keys ... --execute`) is the Task 19 path; it now jou
 version, isolates document-specific failures and never retries a failed version without
 `--retry-failed`.
 
-### Full-corpus indexing (paid and live; only a 25-version pilot has run)
+### Full-corpus indexing with paid models (only a 25-version pilot has run)
 
 Writes approved versions into a new workspace in Pinecone, Neo4j and JSON storage. It needs the
 readiness report, the Neo4j container, the Pinecone index, `OPENAI_API_KEY`, `PINECONE_API_KEY`,
